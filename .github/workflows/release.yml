@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.19.0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify release candidate
+        run: |
+          cargo fmt --all -- --check
+          cargo test --workspace --release --locked --no-fail-fast
+          cargo clippy --workspace --all-targets --release --locked -- -D warnings
+          pnpm build
+
+      - name: Build Windows executables
+        run: cargo build --release --locked -p chelauncher-desktop -p chelauncher-bootstrapper
+
+      - name: Package and generate update manifest
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $version = $tag.TrimStart('v')
+          $config = Get-Content -LiteralPath 'apps/desktop/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json
+          if ($config.version -ne $version) {
+            throw "Tag $tag does not match tauri.conf.json version $($config.version)"
+          }
+
+          New-Item -ItemType Directory -Path 'artifacts/app' -Force | Out-Null
+          Copy-Item -LiteralPath 'target/release/chelauncher-desktop.exe' -Destination 'artifacts/app/Chelauncher.App.exe'
+          Copy-Item -LiteralPath 'target/release/chelauncher-bootstrapper.exe' -Destination 'artifacts/Chelauncher.Bootstrapper.exe'
+          Compress-Archive -LiteralPath 'artifacts/app/Chelauncher.App.exe' -DestinationPath 'artifacts/Chelauncher.App.zip' -CompressionLevel Optimal
+          Remove-Item -LiteralPath 'artifacts/app' -Recurse -Force
+
+          $appAsset = Get-Item -LiteralPath 'artifacts/Chelauncher.App.zip'
+          $appHash = (Get-FileHash -LiteralPath $appAsset.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $baseUrl = 'https://github.com/${{ github.repository }}/releases/download/' + $tag
+          $manifest = [ordered]@{
+            version = $version
+            url = $baseUrl + '/Chelauncher.App.zip'
+            sha256 = $appHash
+            size = $appAsset.Length
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'artifacts/manifest.json' -Encoding utf8NoBOM
+
+          $runtimeManifest = [ordered]@{
+            manifestVersion = 1
+            generatedAt = (Get-Date).ToUniversalTime().ToString('o')
+            components = @()
+          }
+          $runtimeManifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath 'artifacts/runtime-components.json' -Encoding utf8NoBOM
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: gh release create '${{ github.ref_name }}' artifacts/* --verify-tag --generate-notes --title 'Chelauncher ${{ github.ref_name }}'
+

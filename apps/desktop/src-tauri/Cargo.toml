@@ -1,0 +1,27 @@
+[package]
+name = "chelauncher-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "chelauncher_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.5.4", features = [] }
+
+[dependencies]
+chelauncher-core = { path = "../../../crates/chelauncher-core" }
+chelauncher-content = { path = "../../../crates/chelauncher-content" }
+chelauncher-domain = { path = "../../../crates/chelauncher-domain" }
+chelauncher-minecraft = { path = "../../../crates/chelauncher-minecraft" }
+chelauncher-platform = { path = "../../../crates/chelauncher-platform" }
+chelauncher-storage = { path = "../../../crates/chelauncher-storage" }
+serde.workspace = true
+tauri = { version = "2.11.6", features = [] }
+tokio-util.workspace = true
+
+[lints]
+workspace = true
