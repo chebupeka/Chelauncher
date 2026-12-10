@@ -1,0 +1,50 @@
+plugins {
+    id "dev.architectury.loom" version "1.11.458" apply false
+}
+
+// Both loaders compile the same sources from common/ against Mojang's names;
+// Loom remaps each jar to the names its loader runs with.
+subprojects {
+    apply plugin: "dev.architectury.loom"
+
+    group = "dev.chelauncher"
+    version = rootProject.mod_version
+    base.archivesName = "chelauncher-menu-${project.name}-${rootProject.minecraft_version}"
+
+    loom {
+        silentMojangMappingsLicense()
+        mixin.defaultRefmapName = "chelauncher_menu.refmap.json"
+        runs {
+            // Shows every theme, saves a screenshot of each to run/screenshots and quits.
+            tour {
+                inherit client
+                // Forge picks its launch target from this, which inherit does not copy.
+                client()
+                configName = "Menu tour"
+                vmArg "-Dchelauncher.menu.tour=true"
+            }
+        }
+    }
+
+    dependencies {
+        minecraft "com.mojang:minecraft:${rootProject.minecraft_version}"
+        mappings loom.officialMojangMappings()
+    }
+
+    sourceSets.main {
+        java.srcDir rootProject.file("common/src/main/java")
+        resources.srcDir rootProject.file("common/src/main/resources")
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = "UTF-8"
+        options.release = 17
+    }
+
+    processResources {
+        inputs.property "version", project.version
+        filesMatching(["fabric.mod.json", "META-INF/mods.toml"]) {
+            expand version: project.version
+        }
+    }
+}

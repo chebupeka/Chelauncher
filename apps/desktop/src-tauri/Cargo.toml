@@ -19,9 +19,16 @@ chelauncher-domain = { path = "../../../crates/chelauncher-domain" }
 chelauncher-minecraft = { path = "../../../crates/chelauncher-minecraft" }
 chelauncher-platform = { path = "../../../crates/chelauncher-platform" }
 chelauncher-storage = { path = "../../../crates/chelauncher-storage" }
+base64 = "0.22.1"
+rsa = { version = "0.9.10", features = ["getrandom"] }
 serde.workspace = true
+serde_json.workspace = true
+sha1 = { workspace = true, features = ["oid"] }
 tauri = { version = "2.11.6", features = [] }
+tauri-plugin-clipboard-manager = "2.3.3"
 tokio-util.workspace = true
+tokio = { workspace = true, features = ["net"] }
+uuid.workspace = true
 
 [lints]
 workspace = true

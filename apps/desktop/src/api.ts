@@ -4,7 +4,7 @@ export type Profile = {
   profileId: string;
   nickname: string;
   skinId: string | null;
-  skinModel: "CLASSIC" | "SLIM";
+  skinModel: SkinModel;
   createdAt: string;
 };
 
@@ -14,18 +14,71 @@ export type MinecraftVersion = {
   releasedAt: string;
 };
 
+/** A version already on disk; it starts without downloading the game again. */
+export type InstalledVersion = {
+  minecraftVersion: string;
+  loaderType: LoaderType;
+  releaseType: MinecraftVersion["releaseType"];
+  releasedAt: string | null;
+  lastPlayedAt: string | null;
+};
+
+export type InstalledGames = { versions: InstalledVersion[]; instanceIds: string[] };
+
 export type Instance = {
   id: string;
   displayName: string;
   minecraftVersion: string;
-  loader: { loaderType: "VANILLA" | "FABRIC" | "FORGE" | "NEO_FORGE"; version: string | null };
+  loader: { loaderType: LoaderType; version: string | null };
   state: "READY" | "INSTALLING" | "BROKEN";
+  updatedAt: string;
+  managedMods: InstalledMod[];
+  overrides?: { performanceFlags?: boolean };
 };
 
-export type ContentKind = "MOD" | "MODPACK";
+export type InstalledMod = {
+  id: string;
+  projectId: number | null;
+  fileId: number | null;
+  displayName: string;
+  filename: string;
+  enabled: boolean;
+  manuallyInstalled?: boolean;
+  requiredDependencies?: string[];
+  modrinthProjectId?: string;
+  modrinthVersionId?: string;
+  projectName?: string;
+};
+
+export type LoaderType = "VANILLA" | "FABRIC" | "FORGE" | "NEO_FORGE" | "QUILT";
+
+export type LoaderVersion = {
+  version: string;
+  stable: boolean;
+};
+
+export type ContentKind = "MOD" | "MODPACK" | "RESOURCE_PACK" | "SHADER_PACK" | "WORLD";
+
+export type ContentProvider = "curseforge" | "modrinth";
+
+/** Where a pack or map goes: an instance or a quick-launch version folder. */
+export type GameTarget = { instanceId: string } | { minecraftVersion: string; loaderType: LoaderType };
+
+export type RepairReport = { checkedMods: number; downloadedBytes: number };
+
+export type BoostReport = { instance: Instance; engine: string | null; installed: string[]; alreadyPresent: string[]; unavailable: string[]; skipped: string[]; failed: string[] };
+
+export type RenderEngine = "AUTO" | "VULKAN";
+
+export type BoostOptions = { engine: RenderEngine; extras: string[] };
+
+export type BoostCatalog = { engines: { id: RenderEngine; name: string; note: string }[]; core: BoostMod[]; extras: BoostMod[] };
+
+/** `coreBuild`: the only render core it works with; `vulkanIncompatible`: left out under VulkanMod. */
+export type BoostMod = { id: string; name: string; note: string; coreBuild: string | null; vulkanIncompatible: boolean };
 
 export type ContentProject = {
-  provider: "curseforge";
+  provider: ContentProvider;
   projectId: string;
   kind: ContentKind;
   name: string;
@@ -36,6 +89,26 @@ export type ContentProject = {
   distributionAllowed: boolean | null;
 };
 
+export type ContentCategory =
+  | "TECH" | "MAGIC" | "ADVENTURE" | "EXPLORATION" | "SCI_FI" | "QUESTS" | "SKYBLOCK" | "HARDCORE" | "EXPERT" | "HORROR"
+  | "COMBAT" | "MULTIPLAYER" | "VANILLA_PLUS" | "LIGHTWEIGHT" | "KITCHEN_SINK" | "MINI_GAME" | "WORLD_GEN" | "MOBS"
+  | "EQUIPMENT" | "STORAGE" | "FOOD" | "UTILITY" | "OPTIMIZATION" | "DECORATION" | "MAPS" | "TRANSPORT" | "REDSTONE"
+  | "CREATE" | "LIBRARY";
+
+export type GalleryImage = { url: string; thumbnailUrl: string | null; title: string };
+
+/** What a project's page shows beyond its catalog card. */
+export type ContentDetails = {
+  project: ContentProject;
+  descriptionHtml: string;
+  authors: string[];
+  categories: ContentCategory[];
+  gallery: GalleryImage[];
+  minecraftVersions: string[];
+  loaders: LoaderType[];
+  updatedAt: string | null;
+};
+
 export type ContentPage<T> = {
   items: T[];
   page: number;
@@ -43,24 +116,182 @@ export type ContentPage<T> = {
   totalCount: number;
 };
 
+export type ContentFile = {
+  provider: string;
+  projectId: string;
+  fileId: string;
+  displayName: string;
+  filename: string;
+  channel: "RELEASE" | "BETA" | "ALPHA";
+  minecraftVersions: string[];
+  loaders: LoaderType[];
+  downloadUrl: string | null;
+};
+
+export type AiModel = { id: string; name: string; contextLength: number };
+
+export type GeneratedMod = { suggestion: string; reason: string; project: ContentProject; file: ContentFile };
+
+export type GeneratedModpack = {
+  name: string;
+  description: string;
+  minecraftVersion: string;
+  modelId: string;
+  mods: GeneratedMod[];
+  unresolved: { name: string; problem: string }[];
+};
+
+export type ModpackRequest = { prompt: string; minecraftVersion: string; modelId: string | null };
+
+export function readError(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  if (typeof error === "object" && error !== null && "technicalDetails" in error) {
+    if ("code" in error && error.code === "AuthenticationRequired") return String(error.technicalDetails).includes("OpenRouter") ? "OpenRouter отклонил ключ. Проверьте ключ лаунчера и пересоберите его." : "Сервис CurseForge отклонил подключение. Попробуйте позже или обновите лаунчер.";
+    return String(error.technicalDetails).replace(/^(invalid [^:]+|incompatible selection|conflict|manual action is required|external service is unavailable): /, "");
+  }
+  return "Неизвестная ошибка";
+}
+
+export type ProcessExit = {
+  code: number | null;
+  success: boolean;
+  logFile?: string | null;
+  crashHint?: string | null;
+  logTail?: string[];
+};
+
+export type GameWindow = { width: number | null; height: number | null; fullscreen: boolean };
+
+export type GlobalSettings = {
+  instancesDirectory: string;
+  memoryMib: number;
+  memoryAuto?: boolean;
+  java: { mode: "AUTO" } | { mode: "CUSTOM"; executable: string };
+  concurrentDownloads: number;
+  checkUpdatesOnStartup: boolean;
+  gameWindow?: GameWindow;
+  extraJvmArgs?: string[];
+};
+
+export type LaunchOptions = { memoryAuto: boolean; memoryMib: number; gameWindow: GameWindow; extraJvmArgs: string[] };
+
+export type LaunchStage = "MINECRAFT" | "RESOURCES" | "JAVA" | "LOADER" | "STARTING";
+
+export type LaunchProgress = {
+  stage: LaunchStage | null;
+  filesPlanned: number;
+  filesDone: number;
+  bytesReceived: number;
+};
+
+export type SystemMemory = { totalMib: number | null; recommendedMib: number | null };
+
+export type SkinModel = "CLASSIC" | "SLIM";
+
 export const launcherApi = {
   profiles: () => invoke<Profile[]>("list_profiles"),
   createOfflineProfile: (nickname: string) =>
     invoke<Profile>("create_offline_profile", { nickname }),
   versions: () => invoke<MinecraftVersion[]>("list_minecraft_versions"),
+  installedGames: () => invoke<InstalledGames>("list_installed_games"),
+  checkConnection: () => invoke<boolean>("check_connection"),
   instances: () => invoke<Instance[]>("list_instances"),
   createVanillaInstance: (displayName: string, directoryName: string, minecraftVersion: string) =>
     invoke<Instance>("create_vanilla_instance", { displayName, directoryName, minecraftVersion }),
+  createInstance: (
+    displayName: string,
+    directoryName: string,
+    minecraftVersion: string,
+    loaderType: LoaderType,
+    loaderVersion: string | null,
+  ) => invoke<Instance>("create_instance", {
+    displayName,
+    directoryName,
+    minecraftVersion,
+    loaderType,
+    loaderVersion,
+  }),
+  deleteInstance: (instanceId: string) => invoke<void>("delete_instance", { instanceId }),
+  loaderVersions: (minecraftVersion: string, loaderType: LoaderType) =>
+    invoke<LoaderVersion[]>("list_loader_versions", { minecraftVersion, loaderType }),
+  launchInstance: (instanceId: string, profileId: string) =>
+    invoke<ProcessExit>("launch_instance", { instanceId, profileId }),
+  launchVersion: (minecraftVersion: string, loaderType: LoaderType, profileId: string) =>
+    invoke<ProcessExit>("launch_version", { minecraftVersion, loaderType, profileId }),
+  cancelLaunch: () => invoke<void>("cancel_launch"),
+  launchProgress: () => invoke<LaunchProgress>("launch_progress"),
+  openInstanceFolder: (instanceId: string) => invoke<void>("open_instance_folder", { instanceId }),
+  openVersionFolder: (minecraftVersion: string, loaderType: LoaderType) =>
+    invoke<void>("open_version_folder", { minecraftVersion, loaderType }),
+  openLog: (path: string) => invoke<void>("open_log", { path }),
+  systemMemory: () => invoke<SystemMemory>("system_memory"),
+  setLaunchOptions: (options: LaunchOptions) => invoke<GlobalSettings>("set_launch_options", { options }),
+  setModEnabled: (instanceId: string, modId: string, enabled: boolean) =>
+    invoke<Instance>("set_mod_enabled", { instanceId, modId, enabled }),
+  removeMod: (instanceId: string, modId: string) => invoke<Instance>("remove_mod", { instanceId, modId }),
+  updateMods: (instanceId: string) => invoke<{ instance: Instance; updated: number; skipped: string[] }>("update_mods", { instanceId }),
+  setProfileSkin: (profileId: string, png: number[], model: SkinModel) =>
+    invoke<Profile>("set_profile_skin", { profileId, png, model }),
+  setProfileSkinModel: (profileId: string, model: SkinModel) => invoke<Profile>("set_profile_skin_model", { profileId, model }),
+  clearProfileSkin: (profileId: string) => invoke<Profile>("clear_profile_skin", { profileId }),
+  getProfileSkin: (profileId: string) => invoke<number[] | null>("get_profile_skin", { profileId }),
+  searchContent: (kind: ContentKind, text: string, page = 0, minecraftVersion: string | null = null, loader: LoaderType | null = null, category: ContentCategory | null = null) =>
+    invoke<ContentPage<ContentProject>>("search_content", {
+      query: { kind, text, minecraftVersion, loader, category, page, pageSize: 20 },
+    }),
+  contentDetails: (provider: ContentProvider, projectId: string) =>
+    invoke<ContentDetails>("content_details", { provider, projectId }),
+  openLink: (url: string) => invoke<void>("open_link", { url }),
+  contentFiles: (provider: ContentProvider, projectId: string, minecraftVersion: string | null, loader: LoaderType | null) =>
+    invoke<ContentFile[]>("list_content_files", { provider, projectId, minecraftVersion, loader }),
+  installContentMod: (instanceId: string, provider: ContentProvider, projectId: string, fileId: string | null = null) =>
+    invoke<Instance>("install_content_mod", { instanceId, provider, projectId, fileId }),
+  installContentAsset: (target: GameTarget, provider: ContentProvider, projectId: string, fileId: string | null = null) =>
+    invoke<string>("install_content_asset", { ...targetArgs(target), provider, projectId, fileId }),
+  loaderGameVersions: (loaderType: LoaderType) => invoke<string[]>("loader_game_versions", { loaderType }),
+  installFpsBoost: (instanceId: string, options: BoostOptions) => invoke<BoostReport>("install_fps_boost", { instanceId, options }),
+  fpsBoostMods: (loaderType: LoaderType) => invoke<BoostCatalog>("fps_boost_mods", { loaderType }),
+  repairGame: (target: GameTarget, profileId: string) =>
+    invoke<RepairReport>("repair_game", { ...targetArgs(target), profileId }),
+  settings: () => invoke<GlobalSettings>("get_settings"),
+  setGlobalMemory: (memoryMib: number) =>
+    invoke<GlobalSettings>("set_global_memory", { memoryMib }),
   curseforgeConfigured: () => invoke<boolean>("curseforge_configured"),
-  searchCurseforge: (kind: ContentKind, text: string, page = 0) =>
+  curseforgeFiles: (projectId: string, minecraftVersion: string | null = null, loader: LoaderType | null = null) =>
+    invoke<ContentFile[]>("list_curseforge_files", { projectId, minecraftVersion, loader }),
+  installCurseforgeMod: (instanceId: string, projectId: string, fileId: string) =>
+    invoke<Instance>("install_curseforge_mod", { instanceId, projectId, fileId }),
+  installCurseforgeModpack: (projectId: string, fileId: string, displayName: string, directoryName: string) =>
+    invoke<Instance>("install_curseforge_modpack", { projectId, fileId, displayName, directoryName }),
+  aiConfigured: () => invoke<boolean>("ai_configured"),
+  aiModels: () => invoke<AiModel[]>("list_ai_models"),
+  generateModpack: (request: ModpackRequest) => invoke<GeneratedModpack>("generate_modpack", { request }),
+  cancelModpackGeneration: () => invoke<void>("cancel_modpack_generation"),
+  searchCurseforge: (kind: ContentKind, text: string, page = 0, minecraftVersion: string | null = null, loader: LoaderType | null = null) =>
     invoke<ContentPage<ContentProject>>("search_curseforge", {
       query: {
         kind,
         text,
-        minecraftVersion: null,
-        loader: null,
+        minecraftVersion,
+        loader,
         page,
         pageSize: 20,
       },
     }),
 };
+
+function targetArgs(target: GameTarget) {
+  return "instanceId" in target
+    ? { instanceId: target.instanceId, minecraftVersion: null, loaderType: null }
+    : { instanceId: null, minecraftVersion: target.minecraftVersion, loaderType: target.loaderType };
+}
+
+/** Lowercase letters and digits, matching how the core recognizes the same project on both sites. */
+export function normalizedName(name: string) {
+  return name.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+export function loaderName(loader: LoaderType) {
+  return loader === "VANILLA" ? "Vanilla" : loader === "FABRIC" ? "Fabric" : loader === "QUILT" ? "Quilt" : loader === "NEO_FORGE" ? "NeoForge" : "Forge";
+}

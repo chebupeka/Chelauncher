@@ -1,5 +1,24 @@
+pub mod connection;
 pub mod curseforge;
 pub mod dependency;
+pub mod generator;
+pub mod install;
+pub mod modrinth;
+pub mod openrouter;
+pub mod planner;
+pub mod sources;
 
+pub use connection::CurseForgeConnection;
 pub use curseforge::{CurseForgeApiKey, CurseForgeProvider};
 pub use dependency::ProviderDependencyResolver;
+pub use generator::{GeneratedModpack, ModpackGenerator, ModpackRequest};
+pub use install::{
+    AssetRequest, BOOST_EXTRAS, BOOST_MODS, BoostMod, BoostOptions, BoostReport,
+    CurseForgeInstaller, ModUpdateReport, RenderEngine, ensure_menu_mod, render_engines,
+};
+pub use modrinth::ModrinthProvider;
+pub use openrouter::{AiModel, OpenRouterClient};
+pub use sources::{ContentSource, ContentSources};
+
+#[cfg(test)]
+mod test_support;

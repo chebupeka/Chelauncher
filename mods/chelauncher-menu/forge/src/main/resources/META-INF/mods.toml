@@ -1,0 +1,27 @@
+modLoader = "javafml"
+loaderVersion = "[47,)"
+license = "All rights reserved"
+
+[[mods]]
+modId = "chelauncher_menu"
+version = "${version}"
+displayName = "Chelauncher Menu"
+authors = "Chelauncher"
+description = "Main menu themes from Chelauncher."
+logoFile = "assets/chelauncher_menu/icon.png"
+# Only the client draws the menu, so a server never asks a player for this mod.
+displayTest = "IGNORE_ALL_VERSION"
+
+[[dependencies.chelauncher_menu]]
+modId = "forge"
+mandatory = true
+versionRange = "[47,)"
+ordering = "NONE"
+side = "CLIENT"
+
+[[dependencies.chelauncher_menu]]
+modId = "minecraft"
+mandatory = true
+versionRange = "[1.20.1,1.20.2)"
+ordering = "NONE"
+side = "CLIENT"

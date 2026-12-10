@@ -9,7 +9,7 @@ use chelauncher_domain::{
     DomainError, Result,
     instance::InstanceManifest,
     profile::Profile,
-    settings::{GlobalSettings, JavaPreference},
+    settings::{GameWindow, GlobalSettings, JavaPreference},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -206,8 +206,13 @@ impl InstanceRepository for SqliteStore {
                     id: directory.display().to_string(),
                 });
             }
+            let previous = fs::read(directory.join("instance.json")).map_err(io_error)?;
             write_manifest(&directory, &instance)?;
-            index_instance(&database, &instance)
+            if let Err(error) = index_instance(&database, &instance) {
+                fs::write(directory.join("instance.json"), previous).map_err(io_error)?;
+                return Err(error);
+            }
+            Ok(())
         })
         .await
         .map_err(|error| DomainError::Internal(error.to_string()))?
@@ -249,6 +254,81 @@ impl InstanceRepository for SqliteStore {
         .await
         .map_err(|error| DomainError::Internal(error.to_string()))?
     }
+
+    async fn create_from_directory_atomic(
+        &self,
+        instance: &InstanceManifest,
+        prepared: &Path,
+    ) -> Result<()> {
+        instance.validate()?;
+        let database = self.database_path.clone();
+        let instances = self.instances_directory.clone();
+        let instance = instance.clone();
+        let prepared = prepared.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            fs::create_dir_all(&instances).map_err(io_error)?;
+            let destination = instances.join(&instance.directory_name);
+            if destination.exists() {
+                return Err(DomainError::Conflict(
+                    "instance directory already exists".into(),
+                ));
+            }
+            let staging = instances.join(format!(".content-{}", instance.id));
+            // A unique directory is owned by this operation; never reuse user data.
+            fs::create_dir(&staging).map_err(io_error)?;
+            let result = (|| {
+                copy_tree_without_links(&prepared, &staging)?;
+                create_instance_layout(&staging)?;
+                write_manifest(&staging, &instance)?;
+                fs::rename(&staging, &destination).map_err(io_error)?;
+                if let Err(error) = index_instance(&database, &instance) {
+                    fs::rename(&destination, &staging).map_err(io_error)?;
+                    return Err(error);
+                }
+                Ok(())
+            })();
+            if staging.exists() {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            result
+        })
+        .await
+        .map_err(|error| DomainError::Internal(error.to_string()))?
+    }
+
+    async fn delete(&self, id: Uuid) -> Result<()> {
+        let database = self.database_path.clone();
+        let instances = self.instances_directory.clone();
+        tokio::task::spawn_blocking(move || {
+            let instance = read_instance(&database, id)?.ok_or_else(|| DomainError::NotFound {
+                entity: "instance",
+                id: id.to_string(),
+            })?;
+            // A valid name is one path segment, so the removed folder never lies outside the library.
+            instance.validate()?;
+            let directory = instances.join(&instance.directory_name);
+            let trash = instances.join(format!(".delete-{id}"));
+            // The folder moves aside first: a locked file fails the rename and leaves the pack whole.
+            if directory.exists() {
+                if trash.exists() {
+                    fs::remove_dir_all(&trash).map_err(io_error)?;
+                }
+                fs::rename(&directory, &trash).map_err(io_error)?;
+            }
+            if let Err(error) = unindex_instance(&database, id) {
+                if trash.exists() {
+                    let _ = fs::rename(&trash, &directory);
+                }
+                return Err(error);
+            }
+            if trash.exists() {
+                fs::remove_dir_all(&trash).map_err(io_error)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| DomainError::Internal(error.to_string()))?
+    }
 }
 
 #[async_trait]
@@ -271,9 +351,12 @@ impl SettingsRepository for SqliteStore {
                 None => Ok(GlobalSettings {
                     instances_directory,
                     memory_mib: 4096,
+                    memory_auto: true,
                     java: JavaPreference::Auto,
                     concurrent_downloads: 4,
                     check_updates_on_startup: true,
+                    game_window: GameWindow::default(),
+                    extra_jvm_args: Vec::new(),
                 }),
             }
         })
@@ -350,6 +433,17 @@ fn index_instance(database: &Path, instance: &InstanceManifest) -> Result<()> {
                 json,
                 instance.updated_at.to_rfc3339(),
             ],
+        )
+        .map_err(db_error)?;
+    Ok(())
+}
+
+fn unindex_instance(database: &Path, id: Uuid) -> Result<()> {
+    let connection = SqliteStore::connection(database)?;
+    connection
+        .execute(
+            "DELETE FROM instances WHERE instance_id = ?1",
+            [id.to_string()],
         )
         .map_err(db_error)?;
     Ok(())
@@ -450,5 +544,65 @@ mod tests {
             .unwrap();
         assert_eq!(loaded.profile_id, profile.profile_id);
         assert_eq!(loaded.nickname, "Alex_123");
+    }
+
+    #[tokio::test]
+    async fn delete_removes_instance_record_and_folder() {
+        use chelauncher_domain::instance::{
+            INSTANCE_MANIFEST_VERSION, InstanceChangeSet, InstanceOrigin, InstanceOverrides,
+            InstanceState, LoaderSpec,
+        };
+
+        let temp = TempDir::new().unwrap();
+        let instances = temp.path().join("instances");
+        let store = SqliteStore::open(temp.path().join("state.db"), instances.clone())
+            .await
+            .unwrap();
+        let now = Utc::now();
+        let instance = InstanceManifest {
+            manifest_version: INSTANCE_MANIFEST_VERSION,
+            id: Uuid::new_v4(),
+            display_name: "Pack".into(),
+            directory_name: "Pack".into(),
+            created_at: now,
+            updated_at: now,
+            minecraft_version: "1.21.1".into(),
+            loader: LoaderSpec::vanilla(),
+            origin: InstanceOrigin::Local,
+            icon: None,
+            state: InstanceState::Ready,
+            managed_mods: Vec::new(),
+            changes: InstanceChangeSet::default(),
+            overrides: InstanceOverrides::default(),
+        };
+        InstanceRepository::create_atomic(&store, &instance)
+            .await
+            .unwrap();
+        fs::write(instances.join("Pack/minecraft/saves/world.dat"), b"world").unwrap();
+
+        InstanceRepository::delete(&store, instance.id)
+            .await
+            .unwrap();
+
+        assert!(InstanceRepository::list(&store).await.unwrap().is_empty());
+        assert_eq!(fs::read_dir(&instances).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn persists_global_memory_across_reopen() {
+        let temp = TempDir::new().unwrap();
+        let database = temp.path().join("state.db");
+        let instances = temp.path().join("instances");
+        let store = SqliteStore::open(database.clone(), instances.clone())
+            .await
+            .unwrap();
+        let mut settings = SettingsRepository::load(&store).await.unwrap();
+        settings.memory_mib = 8192;
+        SettingsRepository::save(&store, &settings).await.unwrap();
+        drop(store);
+
+        let reopened = SqliteStore::open(database, instances).await.unwrap();
+        let loaded = SettingsRepository::load(&reopened).await.unwrap();
+        assert_eq!(loaded.memory_mib, 8192);
     }
 }

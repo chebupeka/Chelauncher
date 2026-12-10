@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chelauncher_core::MinecraftMetadataProvider;
@@ -6,91 +6,46 @@ use chelauncher_domain::{
     DomainError, Result,
     version::{MinecraftReleaseType, MinecraftVersionCatalog, MinecraftVersionSummary},
 };
+use chelauncher_platform::{SendError, SharedClient, send_with_retry};
 use chrono::{DateTime, Utc};
-use reqwest::Client;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 use url::Url;
+
+use crate::metadata_cache::MetadataCache;
 
 const VERSION_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const MAX_MANIFEST_BYTES: usize = 8 * 1024 * 1024;
+const CACHE_KEY: &str = "version_manifest_v2";
 
 #[derive(Debug, Clone)]
 pub struct OfficialMinecraftMetadataProvider {
-    client: Client,
-    cache_file: PathBuf,
-    cache_ttl: Duration,
+    client: SharedClient,
+    cache: MetadataCache,
 }
 
 impl OfficialMinecraftMetadataProvider {
-    pub fn new(cache_file: PathBuf) -> Result<Self> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(45))
-            .user_agent(concat!("Chelauncher/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        Ok(Self {
-            client,
-            cache_file,
-            cache_ttl: Duration::from_secs(60 * 60),
-        })
-    }
-
-    async fn read_cache(&self) -> Result<Option<MinecraftVersionCatalog>> {
-        if !tokio::fs::try_exists(&self.cache_file)
-            .await
-            .map_err(|error| DomainError::Io(error.to_string()))?
-        {
-            return Ok(None);
-        }
-        let bytes = tokio::fs::read(&self.cache_file)
-            .await
-            .map_err(|error| DomainError::Io(error.to_string()))?;
-        let catalog =
-            serde_json::from_slice(&bytes).map_err(|error| DomainError::IntegrityFailure {
-                artifact: self.cache_file.display().to_string(),
-                reason: error.to_string(),
-            })?;
-        Ok(Some(catalog))
-    }
-
-    async fn write_cache(&self, catalog: &MinecraftVersionCatalog) -> Result<()> {
-        let parent = self.cache_file.parent().ok_or_else(|| {
-            DomainError::Internal("Minecraft metadata cache path has no parent".into())
+    pub fn new(cache: MetadataCache) -> Result<Self> {
+        let client = SharedClient::new(|builder| {
+            builder
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(45))
+                .user_agent(concat!("Chelauncher/", env!("CARGO_PKG_VERSION")))
         })?;
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|error| DomainError::Io(error.to_string()))?;
-        let part = self.cache_file.with_extension("json.part");
-        let json = serde_json::to_vec(catalog)
-            .map_err(|error| DomainError::Internal(error.to_string()))?;
-        tokio::fs::write(&part, json)
-            .await
-            .map_err(|error| DomainError::Io(error.to_string()))?;
-        if tokio::fs::try_exists(&self.cache_file)
-            .await
-            .map_err(|error| DomainError::Io(error.to_string()))?
-        {
-            tokio::fs::remove_file(&self.cache_file)
-                .await
-                .map_err(|error| DomainError::Io(error.to_string()))?;
-        }
-        tokio::fs::rename(part, &self.cache_file)
-            .await
-            .map_err(|error| DomainError::Io(error.to_string()))?;
-        Ok(())
+        Ok(Self { client, cache })
     }
 
     async fn fetch(&self, cancellation: &CancellationToken) -> Result<MinecraftVersionCatalog> {
-        let response = tokio::select! {
-            () = cancellation.cancelled() => return Err(DomainError::Conflict("metadata request cancelled".into())),
-            response = self.client.get(VERSION_MANIFEST_URL).send() => {
-                response.map_err(|error| DomainError::ExternalServiceUnavailable(error.to_string()))?
-            }
-        };
+        let response = send_with_retry(
+            self.client.current().get(VERSION_MANIFEST_URL),
+            cancellation,
+        )
+        .await
+        .map_err(|error| match error {
+            SendError::Cancelled => DomainError::Conflict("metadata request cancelled".into()),
+            SendError::Failed(error) => DomainError::ExternalServiceUnavailable(error.to_string()),
+        })?;
         let response = response
             .error_for_status()
             .map_err(|error| DomainError::ExternalServiceUnavailable(error.to_string()))?;
@@ -129,37 +84,16 @@ impl MinecraftMetadataProvider for OfficialMinecraftMetadataProvider {
         allow_stale_cache: bool,
         cancellation: CancellationToken,
     ) -> Result<MinecraftVersionCatalog> {
-        let cache = self.read_cache().await;
-        let cached = match cache {
-            Ok(cached) => cached,
-            Err(error) => {
-                warn!(error = %error, "ignoring invalid Minecraft metadata cache");
-                None
-            }
-        };
-        if let Some(catalog) = &cached {
-            let age = Utc::now()
-                .signed_duration_since(catalog.fetched_at)
-                .to_std()
-                .unwrap_or_default();
-            if age <= self.cache_ttl {
-                return Ok(catalog.clone());
-            }
+        if !allow_stale_cache {
+            return self.fetch(&cancellation).await;
         }
-
-        match self.fetch(&cancellation).await {
-            Ok(catalog) => {
-                self.write_cache(&catalog).await?;
-                Ok(catalog)
-            }
-            Err(error) if allow_stale_cache && cached.is_some() => {
-                warn!(error = %error, "using stale Minecraft metadata cache");
-                let mut catalog = cached.expect("checked as present");
-                catalog.stale = true;
-                Ok(catalog)
-            }
-            Err(error) => Err(error),
-        }
+        let this = self.clone();
+        self.cache
+            .get(
+                CACHE_KEY,
+                move || async move { this.fetch(&cancellation).await },
+            )
+            .await
     }
 }
 

@@ -1,0 +1,7 @@
+Generated with the built-in image_gen tool; transparent_background=true.
+
+Use case: stylized-concept
+Asset type: isolated transparent cutout illustration for a minimal Minecraft desktop launcher startup splash, displayed at about 300px wide.
+Primary request: a small floating voxel island with a single autumn tree, grassy mossy top and irregular tapered stone underside. Calm, polished 3D game illustration, crisp Minecraft-like block geometry, readable simple silhouette. The tree has warm copper orange leaves, the island muted green grass and slate stone, softly lit with warm sunset light; matches a cozy autumn Minecraft launcher. One compact self-contained object, centered with generous transparent padding, entire silhouette visible.
+Scene/backdrop: genuinely transparent alpha background, no sky or environment.
+Constraints: irregular cutout silhouette, no square or rectangular backdrop, no frame, no pedestal, no ground plane, no text, no logos, no UI, no characters, no extra floating decorative particles. Keep composition minimal and restrained.

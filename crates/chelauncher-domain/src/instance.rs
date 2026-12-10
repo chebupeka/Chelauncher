@@ -15,6 +15,14 @@ pub enum LoaderType {
     Fabric,
     Forge,
     NeoForge,
+    Quilt,
+}
+
+impl LoaderType {
+    /// Quilt runs Fabric mods, so its instances accept files published for Fabric.
+    pub fn accepts(self, file_loader: LoaderType) -> bool {
+        self == file_loader || (self == LoaderType::Quilt && file_loader == LoaderType::Fabric)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +78,7 @@ pub enum ModSource {
     CurseForge,
     Manual,
     Imported,
+    Modrinth,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +95,33 @@ pub struct InstalledMod {
     pub manually_installed: bool,
     pub enabled: bool,
     pub sha256: Option<String>,
+    /// Modrinth identifiers are text, so they live beside the numeric `CurseForge` ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modrinth_project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modrinth_version_id: Option<String>,
+    /// Project title, used to recognize the same mod published on another site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+}
+
+impl InstalledMod {
+    /// Provider-qualified project key, such as `curseforge:394468` or `modrinth:AANobbMI`.
+    pub fn project_key(&self) -> Option<String> {
+        match (&self.modrinth_project_id, self.project_id) {
+            (Some(id), _) => Some(format!("modrinth:{id}")),
+            (None, Some(id)) => Some(format!("curseforge:{id}")),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Lowercase letters and digits only, so "Fabric API" and "fabric-api" compare equal.
+pub fn normalized_project_name(name: &str) -> String {
+    name.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +140,9 @@ pub struct InstanceOverrides {
     pub java_executable: Option<String>,
     pub extra_jvm_args: Vec<String>,
     pub extra_game_args: Vec<String>,
+    /// FPS boost: launch with garbage collector settings tuned for smooth frames.
+    #[serde(default)]
+    pub performance_flags: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

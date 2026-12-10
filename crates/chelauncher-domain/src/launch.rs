@@ -58,4 +58,35 @@ impl LaunchPlan {
 pub struct ProcessExit {
     pub code: Option<i32>,
     pub success: bool,
+    /// Log or crash report that explains a failed run.
+    #[serde(default)]
+    pub log_file: Option<PathBuf>,
+    /// Human-readable cause recognized in the output of a failed run.
+    #[serde(default)]
+    pub crash_hint: Option<String>,
+    #[serde(default)]
+    pub log_tail: Vec<String>,
+}
+
+impl ProcessExit {
+    pub fn finished(code: Option<i32>, success: bool) -> Self {
+        Self {
+            code,
+            success,
+            log_file: None,
+            crash_hint: None,
+            log_tail: Vec::new(),
+        }
+    }
+}
+
+/// Visible steps of preparing and starting the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LaunchStage {
+    Minecraft,
+    Resources,
+    Java,
+    Loader,
+    Starting,
 }

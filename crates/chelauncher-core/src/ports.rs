@@ -3,9 +3,9 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use chelauncher_domain::{
     Result,
-    content::{ContentFile, ContentPage, ContentProject, ContentSearchQuery},
+    content::{ContentDetails, ContentFile, ContentPage, ContentProject, ContentSearchQuery},
     instance::{InstanceManifest, LoaderSpec, LoaderType},
-    launch::{LaunchPlan, ProcessExit},
+    launch::{LaunchPlan, LaunchStage, ProcessExit},
     profile::{Profile, Session},
     settings::GlobalSettings,
     version::MinecraftVersionCatalog,
@@ -28,8 +28,20 @@ pub trait InstanceRepository: Send + Sync {
     async fn list(&self) -> Result<Vec<InstanceManifest>>;
     async fn get(&self, id: Uuid) -> Result<Option<InstanceManifest>>;
     async fn create_atomic(&self, instance: &InstanceManifest) -> Result<()>;
+    /// Publishes a fully prepared instance only after all content is available.
+    async fn create_from_directory_atomic(
+        &self,
+        _instance: &InstanceManifest,
+        _prepared: &std::path::Path,
+    ) -> Result<()> {
+        Err(chelauncher_domain::DomainError::Internal(
+            "repository does not support prepared instances".into(),
+        ))
+    }
     async fn save_manifest(&self, instance: &InstanceManifest) -> Result<()>;
     async fn clone_atomic(&self, source: Uuid, clone: &InstanceManifest) -> Result<()>;
+    /// Removes the instance record together with its whole folder.
+    async fn delete(&self, id: Uuid) -> Result<()>;
 }
 
 #[async_trait]
@@ -53,6 +65,42 @@ pub trait MinecraftMetadataProvider: Send + Sync {
     ) -> Result<MinecraftVersionCatalog>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MinecraftInstallation {
+    pub version_id: String,
+    pub metadata_path: PathBuf,
+    pub client_jar: PathBuf,
+    pub libraries: Vec<PathBuf>,
+    pub libraries_root: PathBuf,
+    pub natives_directory: PathBuf,
+    pub assets_root: PathBuf,
+    pub asset_index_name: String,
+    pub legacy_assets_directory: Option<PathBuf>,
+    pub map_legacy_assets_to_resources: bool,
+    pub logging_config: Option<PathBuf>,
+    pub main_class: String,
+    pub required_java_major: u16,
+}
+
+#[async_trait]
+pub trait MinecraftInstaller: Send + Sync {
+    async fn install(
+        &self,
+        version_id: &str,
+        cancellation: CancellationToken,
+    ) -> Result<MinecraftInstallation>;
+}
+
+#[async_trait]
+pub trait InstanceAssetManager: Send + Sync {
+    async fn prepare(
+        &self,
+        installation: &MinecraftInstallation,
+        game_directory: &std::path::Path,
+        cancellation: CancellationToken,
+    ) -> Result<()>;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoaderVersion {
@@ -65,6 +113,8 @@ pub struct LoaderInstallRequest {
     pub minecraft_version: String,
     pub loader_version: Option<String>,
     pub instance_directory: PathBuf,
+    /// Java chosen for this game; loaders with their own installer run it with this runtime.
+    pub java_executable: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +138,11 @@ pub trait LoaderProvider: Send + Sync {
         request: &LoaderInstallRequest,
         cancellation: CancellationToken,
     ) -> Result<LoaderLaunchMetadata>;
+
+    /// Minecraft versions this loader has builds for, used to fill version lists.
+    async fn game_versions(&self, _cancellation: CancellationToken) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 pub trait LoaderRegistry: Send + Sync {
@@ -107,6 +162,24 @@ pub trait ContentProvider: Send + Sync {
         project_id: &str,
         cancellation: CancellationToken,
     ) -> Result<ContentProject>;
+    /// The project page: full description, screenshots and supported versions.
+    async fn details(
+        &self,
+        project_id: &str,
+        cancellation: CancellationToken,
+    ) -> Result<ContentDetails> {
+        let project = self.project(project_id, cancellation).await?;
+        Ok(ContentDetails {
+            description_html: String::new(),
+            project,
+            authors: Vec::new(),
+            categories: Vec::new(),
+            gallery: Vec::new(),
+            minecraft_versions: Vec::new(),
+            loaders: Vec::new(),
+            updated_at: None,
+        })
+    }
     async fn files(
         &self,
         project_id: &str,
@@ -158,7 +231,7 @@ pub struct ExpectedHash {
     pub value: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DownloadRequest {
     pub url: Url,
     pub destination: PathBuf,
@@ -166,6 +239,36 @@ pub struct DownloadRequest {
     pub expected_hash: Option<ExpectedHash>,
     pub headers: BTreeMap<String, String>,
     pub sensitive_header_names: Vec<String>,
+}
+
+impl std::fmt::Debug for DownloadRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers = self
+            .headers
+            .iter()
+            .map(|(name, value)| {
+                let value = if self
+                    .sensitive_header_names
+                    .iter()
+                    .any(|sensitive| sensitive.eq_ignore_ascii_case(name))
+                {
+                    "[REDACTED]"
+                } else {
+                    value.as_str()
+                };
+                (name.as_str(), value)
+            })
+            .collect::<BTreeMap<_, _>>();
+        formatter
+            .debug_struct("DownloadRequest")
+            .field("url", &self.url)
+            .field("destination", &self.destination)
+            .field("expected_size", &self.expected_size)
+            .field("expected_hash", &self.expected_hash)
+            .field("headers", &headers)
+            .field("sensitive_header_names", &self.sensitive_header_names)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +284,89 @@ pub trait DownloadManager: Send + Sync {
         request: &DownloadRequest,
         cancellation: CancellationToken,
     ) -> Result<PathBuf>;
+
+    /// Announces a batch so progress can be shown as a share of known files.
+    fn plan(&self, _files: usize) {}
+}
+
+/// Shared download counters the UI reads while the game is being prepared.
+#[derive(Debug, Default)]
+pub struct DownloadActivity {
+    counters: std::sync::Mutex<DownloadCounters>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadCounters {
+    pub files_planned: u64,
+    pub files_done: u64,
+    /// Grows for the whole session so the UI can compute speed from differences.
+    pub bytes_received: u64,
+}
+
+impl DownloadActivity {
+    pub fn plan(&self, files: usize) {
+        self.update(|counters| counters.files_planned += files as u64);
+    }
+
+    pub fn received(&self, bytes: u64) {
+        self.update(|counters| counters.bytes_received += bytes);
+    }
+
+    pub fn file_done(&self) {
+        self.update(|counters| {
+            counters.files_done += 1;
+            // Single unannounced downloads still count as a planned file.
+            counters.files_planned = counters.files_planned.max(counters.files_done);
+        });
+    }
+
+    /// Starts a new share for the next stage while keeping the byte total.
+    pub fn reset_files(&self) {
+        self.update(|counters| {
+            counters.files_planned = 0;
+            counters.files_done = 0;
+        });
+    }
+
+    pub fn snapshot(&self) -> DownloadCounters {
+        *self
+            .counters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn update(&self, change: impl FnOnce(&mut DownloadCounters)) {
+        change(
+            &mut self
+                .counters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+}
+
+/// Receives the current step of game preparation.
+pub trait LaunchProgress: Send + Sync {
+    fn stage(&self, stage: LaunchStage);
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SilentLaunchProgress;
+
+impl LaunchProgress for SilentLaunchProgress {
+    fn stage(&self, _stage: LaunchStage) {}
+}
+
+#[async_trait]
+pub trait ArchiveExtractor: Send + Sync {
+    async fn extract_zip(
+        &self,
+        archive: &std::path::Path,
+        destination: &std::path::Path,
+        excluded_prefixes: &[String],
+        cancellation: CancellationToken,
+    ) -> Result<()>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,11 +376,21 @@ pub struct JavaRuntime {
     pub managed: bool,
 }
 
+/// What a game needs from Java.
+#[derive(Debug, Clone, Copy)]
+pub struct JavaRequirement<'a> {
+    /// `javaVersion.majorVersion` of the Minecraft version.
+    pub major: u16,
+    pub minecraft_version: &'a str,
+    /// Some loader builds only start on particular Java updates.
+    pub loader: &'a LoaderSpec,
+}
+
 #[async_trait]
 pub trait JavaRuntimeManager: Send + Sync {
     async fn resolve(
         &self,
-        required_major: u16,
+        requirement: JavaRequirement<'_>,
         custom_executable: Option<&str>,
         cancellation: CancellationToken,
     ) -> Result<JavaRuntime>;
@@ -202,13 +398,18 @@ pub trait JavaRuntimeManager: Send + Sync {
 
 #[async_trait]
 pub trait LaunchPlanner: Send + Sync {
-    async fn create_plan(
-        &self,
-        instance: &InstanceManifest,
-        session: &Session,
-        java: &JavaRuntime,
-        memory_mib: u32,
-    ) -> Result<LaunchPlan>;
+    async fn create_plan(&self, request: LaunchRequest<'_>) -> Result<LaunchPlan>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchRequest<'a> {
+    pub instance: &'a InstanceManifest,
+    pub session: &'a Session,
+    pub java: &'a JavaRuntime,
+    pub memory_mib: u32,
+    pub installation: &'a MinecraftInstallation,
+    pub loader: &'a LoaderLaunchMetadata,
+    pub game_directory: &'a std::path::Path,
 }
 
 #[async_trait]

@@ -1,0 +1,3 @@
+Genuinely transparent background; resized to 1024x1024.
+
+Square sprite atlas, 2 by 2 grid, exactly four separate cherry blossom petals, one centered in each quadrant at 25%/25%, 75%/25%, 25%/75%, 75%/75%, each about 68% of its quadrant, at least 14% transparent margin, none crossing its quadrant. Soft pink to white petals, face-on, fine veins, soft natural lighting. No grid lines, no glow.

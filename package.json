@@ -6,7 +6,7 @@
     "dev": "pnpm --dir apps/desktop tauri dev",
     "ui:dev": "pnpm --dir apps/desktop dev",
     "build": "pnpm --dir apps/desktop build",
+    "launcher:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-launcher.ps1",
     "tauri:build": "pnpm --dir apps/desktop tauri build"
   }
 }
-

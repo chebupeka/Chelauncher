@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "chelauncher_menu",
+  "version": "${version}",
+  "name": "Chelauncher Menu",
+  "description": "Main menu themes from Chelauncher.",
+  "authors": ["Chelauncher"],
+  "license": "All rights reserved",
+  "icon": "assets/chelauncher_menu/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.chelauncher.menu.fabric.ChelauncherMenuFabric"]
+  },
+  "mixins": ["chelauncher_menu.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.14.21",
+    "minecraft": "1.20.1",
+    "java": ">=17"
+  }
+}

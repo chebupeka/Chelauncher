@@ -1,5 +1,28 @@
+pub mod arguments;
+pub mod authlib_injector;
+pub mod fabric;
+pub mod forge;
+pub mod install;
+pub mod installed;
+pub mod instance_assets;
+pub mod java;
+pub mod launch;
+pub mod loader_registry;
 pub mod manifest;
+pub mod metadata;
+pub mod metadata_cache;
+pub mod rules;
 pub mod vanilla;
 
+pub use authlib_injector::AuthlibInjector;
+pub use fabric::FabricLoaderProvider;
+pub use forge::ForgeLoaderProvider;
+pub use install::{MinecraftDirectories, VanillaMinecraftInstaller};
+pub use instance_assets::MinecraftInstanceAssetManager;
+pub use java::{SystemJavaRuntimeManager, TemurinJavaRuntimeManager};
+pub use launch::VanillaLaunchPlanner;
+pub use loader_registry::StaticLoaderRegistry;
 pub use manifest::OfficialMinecraftMetadataProvider;
+pub use metadata::VersionMetadata;
+pub use metadata_cache::{CachedLoaderProvider, MetadataCache};
 pub use vanilla::VanillaLoaderProvider;

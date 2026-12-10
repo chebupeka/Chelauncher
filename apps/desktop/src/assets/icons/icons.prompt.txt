@@ -1,0 +1,7 @@
+Each icon generated separately at 1024x1024 with a transparent background, then resized to 128x128.
+
+Original pixel art, not a copy of any existing game texture; 32x32 pixel grid drawn large, hard pixel edges, no anti-aliasing, limited palette, 1px dark outline, light from top-left, transparent background, centered with small margin.
+success.png: a faceted green gem.
+error.png: a red warning block with a white exclamation mark.
+info.png: a small wooden treasure chest.
+package.png: a neutral closed wooden crate tied with rope.

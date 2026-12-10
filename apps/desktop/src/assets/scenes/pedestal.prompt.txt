@@ -1,0 +1,3 @@
+Genuinely transparent background; cropped to the object and resized to 600px wide, WebP (quality 90).
+
+A small low voxel pedestal: flat 5x5 grass-topped platform with a shallow stone and dirt underside, seen slightly from above at a three-quarter angle, soft warm light. The top surface is flat and empty (the player figure stands on it). No tree, no particles, no shadow outside the object, no text or logos.

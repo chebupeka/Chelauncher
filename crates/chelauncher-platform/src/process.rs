@@ -1,19 +1,58 @@
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
 use async_trait::async_trait;
 use chelauncher_core::ProcessRunner;
 use chelauncher_domain::{
     DomainError, Result,
     launch::{LaunchPlan, ProcessExit},
 };
-use tokio::process::Command;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Default, Clone, Copy)]
-pub struct TokioProcessRunner;
+const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
+const RETAINED_LOGS: u8 = 4;
+const TRUNCATION_MARKER: &[u8] = b"\n[Chelauncher: log size limit reached]\n";
+
+#[derive(Debug, Clone)]
+pub struct TokioProcessRunner {
+    logs_root: PathBuf,
+}
+
+impl TokioProcessRunner {
+    pub fn new(logs_root: PathBuf) -> Self {
+        Self { logs_root }
+    }
+
+    async fn prepare_logs(&self, plan: &LaunchPlan) -> Result<(PathBuf, PathBuf)> {
+        let instance_name = plan
+            .working_directory
+            .parent()
+            .and_then(Path::file_name)
+            .unwrap_or_else(|| std::ffi::OsStr::new("unknown-instance"));
+        let directory = self.logs_root.join("minecraft").join(instance_name);
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .map_err(io_error)?;
+        let stdout = directory.join("stdout.log");
+        let stderr = directory.join("stderr.log");
+        rotate(&stdout).await?;
+        rotate(&stderr).await?;
+        Ok((stdout, stderr))
+    }
+}
 
 #[async_trait]
 impl ProcessRunner for TokioProcessRunner {
     async fn run(&self, plan: &LaunchPlan, cancellation: CancellationToken) -> Result<ProcessExit> {
         plan.validate()?;
+        let (stdout_path, stderr_path) = self.prepare_logs(plan).await?;
+        let started = std::time::SystemTime::now();
         let mut command = Command::new(&plan.java_executable);
         command
             .args(&plan.jvm_args)
@@ -23,21 +62,159 @@ impl ProcessRunner for TokioProcessRunner {
             .args(&plan.game_args)
             .envs(&plan.environment)
             .current_dir(&plan.working_directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
 
         let mut child = command
             .spawn()
             .map_err(|error| DomainError::Io(format!("failed to start Java: {error}")))?;
-        let status = tokio::select! {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| DomainError::Internal("Minecraft stdout pipe is missing".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| DomainError::Internal("Minecraft stderr pipe is missing".into()))?;
+        let stdout_task = tokio::spawn(capture_output(stdout, stdout_path.clone(), MAX_LOG_BYTES));
+        let stderr_task = tokio::spawn(capture_output(stderr, stderr_path.clone(), MAX_LOG_BYTES));
+
+        let outcome = tokio::select! {
             () = cancellation.cancelled() => {
-                child.kill().await.map_err(|error| DomainError::Io(error.to_string()))?;
-                return Err(DomainError::Conflict("launch cancelled".into()));
+                child.kill().await.map_err(io_error)?;
+                None
             }
-            status = child.wait() => status.map_err(|error| DomainError::Io(error.to_string()))?,
+            status = child.wait() => Some(status.map_err(io_error)?),
         };
-        Ok(ProcessExit {
-            code: status.code(),
-            success: status.success(),
-        })
+        join_capture(stdout_task).await?;
+        join_capture(stderr_task).await?;
+
+        let Some(status) = outcome else {
+            return Err(DomainError::Conflict("launch cancelled".into()));
+        };
+        Ok(crate::crash::explain_failure(
+            ProcessExit::finished(status.code(), status.success()),
+            started,
+            &plan.working_directory,
+            &stdout_path,
+            &stderr_path,
+        )
+        .await)
+    }
+}
+
+async fn join_capture(task: tokio::task::JoinHandle<Result<()>>) -> Result<()> {
+    task.await
+        .map_err(|error| DomainError::Internal(format!("log capture task failed: {error}")))?
+}
+
+async fn capture_output<R>(mut source: R, destination: PathBuf, limit: u64) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut file = tokio::fs::File::create(&destination)
+        .await
+        .map_err(io_error)?;
+    let data_limit = limit.saturating_sub(TRUNCATION_MARKER.len() as u64);
+    let mut written = 0_u64;
+    let mut truncated = false;
+    let mut buffer = vec![0_u8; 16 * 1024];
+    loop {
+        let read = source.read(&mut buffer).await.map_err(io_error)?;
+        if read == 0 {
+            break;
+        }
+        if written < data_limit {
+            let writable = usize::try_from((data_limit - written).min(read as u64))
+                .map_err(|error| DomainError::Internal(error.to_string()))?;
+            file.write_all(&buffer[..writable])
+                .await
+                .map_err(io_error)?;
+            written += writable as u64;
+            truncated |= writable < read;
+        } else {
+            truncated = true;
+        }
+    }
+    if truncated {
+        file.write_all(TRUNCATION_MARKER).await.map_err(io_error)?;
+    }
+    file.flush().await.map_err(io_error)
+}
+
+async fn rotate(base: &Path) -> Result<()> {
+    for index in (1..=RETAINED_LOGS).rev() {
+        let source = if index == 1 {
+            base.to_path_buf()
+        } else {
+            numbered_log(base, index - 1)
+        };
+        let destination = numbered_log(base, index);
+        if tokio::fs::try_exists(&destination)
+            .await
+            .map_err(io_error)?
+        {
+            tokio::fs::remove_file(&destination)
+                .await
+                .map_err(io_error)?;
+        }
+        if tokio::fs::try_exists(&source).await.map_err(io_error)? {
+            tokio::fs::rename(source, destination)
+                .await
+                .map_err(io_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn numbered_log(base: &Path, index: u8) -> PathBuf {
+    let name = base.file_name().unwrap_or_default().to_string_lossy();
+    base.with_file_name(format!("{name}.{index}"))
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn io_error(error: std::io::Error) -> DomainError {
+    DomainError::Io(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+    use tokio::io::AsyncWriteExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn captured_output_is_bounded_and_marked() {
+        let temp = TempDir::new().unwrap();
+        let destination = temp.path().join("stdout.log");
+        let (mut writer, reader) = tokio::io::duplex(128);
+        let write = tokio::spawn(async move {
+            writer.write_all(&[b'x'; 100]).await.unwrap();
+        });
+        capture_output(reader, destination.clone(), 64)
+            .await
+            .unwrap();
+        write.await.unwrap();
+
+        let content = tokio::fs::read(destination).await.unwrap();
+        assert_eq!(content.len(), 64);
+        assert!(content.ends_with(TRUNCATION_MARKER));
+    }
+
+    #[tokio::test]
+    async fn rotation_retains_previous_launch() {
+        let temp = TempDir::new().unwrap();
+        let base = temp.path().join("stdout.log");
+        tokio::fs::write(&base, b"previous").await.unwrap();
+        rotate(&base).await.unwrap();
+
+        assert!(!tokio::fs::try_exists(&base).await.unwrap());
+        assert_eq!(
+            tokio::fs::read(numbered_log(&base, 1)).await.unwrap(),
+            b"previous"
+        );
     }
 }
