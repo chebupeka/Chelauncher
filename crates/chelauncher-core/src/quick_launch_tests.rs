@@ -314,7 +314,7 @@ async fn quick_launch_rejects_unsafe_or_unknown_versions_and_missing_profiles() 
             .await
             .is_err()
     );
-    assert!(probe.plans.lock().unwrap().is_empty());
+    assert_eq!(probe.plans.lock().unwrap().len(), 0);
     assert_eq!(probe.instance_reads.load(Ordering::SeqCst), 0);
 }
 

@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn default_window_adds_no_arguments() {
-        assert!(GameWindow::default().game_args().is_empty());
+        assert_eq!(GameWindow::default().game_args().len(), 0);
         let window = GameWindow {
             width: Some(1280),
             height: Some(720),

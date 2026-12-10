@@ -17,3 +17,9 @@ cargo build -p chelauncher-bootstrapper --release --locked
 ```
 
 Distribution builds omit the local CurseForge and OpenRouter credentials. Modrinth works in these builds. Windows executable signing and in-app automatic updates are outside this release flow.
+
+If the hosted bundler is unavailable, the standalone NSIS 3.11 compiler can package the credential-free executable built via `pnpm launcher:build` with `CHELAUNCHER_PUBLIC_BUILD=1`. From the repository root, provide absolute paths for both executables and use the exact Chelauncher version.
+
+```powershell
+makensis /INPUTCHARSET UTF8 /DPRODUCT_VERSION=0.1.0 "/DLAUNCHER_FILE=$PWD\Chelauncher.exe" "/DSETUP_FILE=$PWD\artifacts\release\Chelauncher-Setup.exe" scripts/package-windows.nsi
+```

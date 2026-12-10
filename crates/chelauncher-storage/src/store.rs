@@ -584,7 +584,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(InstanceRepository::list(&store).await.unwrap().is_empty());
+        assert_eq!(InstanceRepository::list(&store).await.unwrap().len(), 0);
         assert_eq!(fs::read_dir(&instances).unwrap().count(), 0);
     }
 

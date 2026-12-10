@@ -408,7 +408,7 @@ async fn unsupported_pack_never_creates_an_instance() {
             .await,
         Err(DomainError::Incompatible(_))
     ));
-    assert!(store.list().await.unwrap().is_empty());
+    assert_eq!(store.list().await.unwrap().len(), 0);
     assert!(!temp.path().join("instances/Pack").exists());
 }
 
@@ -995,7 +995,7 @@ async fn removing_a_mod_also_removes_its_unused_dependencies() {
         .remove_mod(instance.id, mod_id(&instance, 1))
         .await
         .unwrap();
-    assert!(result.managed_mods.is_empty());
+    assert_eq!(result.managed_mods.len(), 0);
     assert!(!mods.join("root.jar").exists());
     assert!(!mods.join("dep.jar").exists());
     assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 0);
@@ -1145,7 +1145,7 @@ async fn fps_boost_installs_available_mods_and_enables_smooth_frames() {
         .await
         .unwrap();
     assert_eq!(again.already_present, ["Sodium", "Lithium"]);
-    assert!(again.installed.is_empty());
+    assert_eq!(again.installed.len(), 0);
 }
 
 #[tokio::test]
@@ -1396,7 +1396,7 @@ async fn more_culling_brings_cloth_config_its_site_does_not_list() {
     assert_eq!(culling.required_dependencies, [cloth.id]);
     assert!(!cloth.manually_installed);
     let instance = installer.remove_mod(instance.id, culling.id).await.unwrap();
-    assert!(instance.managed_mods.is_empty());
+    assert_eq!(instance.managed_mods.len(), 0);
     assert!(!mods.join("cloth-config.jar").exists());
 }
 
@@ -1418,12 +1418,12 @@ async fn more_culling_is_taken_back_when_cloth_config_is_missing() {
         )
         .await
         .unwrap();
-    assert!(report.installed.is_empty());
+    assert_eq!(report.installed.len(), 0);
     assert_eq!(
         report.failed,
         ["More Culling: нужен Cloth Config (нет под эту версию)"]
     );
-    assert!(report.instance.managed_mods.is_empty());
+    assert_eq!(report.instance.managed_mods.len(), 0);
     assert!(
         !temp
             .path()
@@ -1525,7 +1525,7 @@ async fn more_culling_keeps_cloth_config_another_mod_brought() {
     assert!(instance.managed_mods.iter().any(|item| item.id == cloth.id));
     assert!(mods.join("cloth-config.jar").exists());
     let instance = installer.remove_mod(instance.id, culling.id).await.unwrap();
-    assert!(instance.managed_mods.is_empty());
+    assert_eq!(instance.managed_mods.len(), 0);
     assert!(!mods.join("cloth-config.jar").exists());
 }
 
@@ -1560,7 +1560,7 @@ async fn more_culling_is_taken_back_when_cloth_config_is_switched_off() {
         )
         .await
         .unwrap();
-    assert!(report.installed.is_empty());
+    assert_eq!(report.installed.len(), 0);
     assert_eq!(
         report.failed,
         ["More Culling: нужен Cloth Config (выключен — включите его)"]
@@ -1603,7 +1603,7 @@ async fn more_culling_is_taken_back_next_to_a_switched_off_cloth_config_jar() {
         "{:?}",
         report.failed
     );
-    assert!(report.instance.managed_mods.is_empty());
+    assert_eq!(report.instance.managed_mods.len(), 0);
     assert!(!mods.join("moreculling.jar").exists());
 }
 

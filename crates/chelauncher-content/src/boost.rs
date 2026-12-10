@@ -1140,7 +1140,7 @@ mod tests {
             LoaderType::Forge,
             LoaderType::NeoForge,
         ] {
-            assert!(!render_engines(loader, RenderEngine::Auto).is_empty());
+            assert_ne!(render_engines(loader, RenderEngine::Auto).len(), 0);
         }
         for loader in [LoaderType::Fabric, LoaderType::Quilt, LoaderType::NeoForge] {
             assert_eq!(
@@ -1149,8 +1149,14 @@ mod tests {
             );
         }
         // No VulkanMod build or port exists for Forge, so the choice is not offered there.
-        assert!(render_engines(LoaderType::Forge, RenderEngine::Vulkan).is_empty());
-        assert!(render_engines(LoaderType::Vanilla, RenderEngine::Vulkan).is_empty());
+        assert_eq!(
+            render_engines(LoaderType::Forge, RenderEngine::Vulkan).len(),
+            0
+        );
+        assert_eq!(
+            render_engines(LoaderType::Vanilla, RenderEngine::Vulkan).len(),
+            0
+        );
         // Sodium is not built for Forge; offering it there would only waste a lookup.
         assert!(
             render_engines(LoaderType::Forge, RenderEngine::Auto)

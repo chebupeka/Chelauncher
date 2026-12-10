@@ -1742,7 +1742,7 @@ mod tests {
             .await
             .unwrap();
         // Found in the libraries folder, not on the class path; linked ones go to downloads.
-        assert!(metadata.libraries.is_empty());
+        assert_eq!(metadata.libraries.len(), 0);
         let requests = downloads.0.lock().unwrap().clone();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].destination, libraries.join(MCLANGUAGE));

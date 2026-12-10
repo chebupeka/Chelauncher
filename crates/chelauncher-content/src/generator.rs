@@ -565,7 +565,7 @@ mod tests {
         for item in &pack.unresolved {
             println!("  - {}: {}", item.name, item.problem);
         }
-        assert!(!pack.mods.is_empty());
+        assert_ne!(pack.mods.len(), 0);
     }
 
     #[test]
