@@ -136,6 +136,8 @@ pub struct InstanceChangeSet {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceOverrides {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_mods: Vec<Uuid>,
     pub memory_mib: Option<u32>,
     pub java_executable: Option<String>,
     pub extra_jvm_args: Vec<String>,

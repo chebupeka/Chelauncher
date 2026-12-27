@@ -1,0 +1,57 @@
+/* Play screen: the controls sit at the bottom like the in-game HUD. */
+.quick-page { display: flex; flex-direction: column; align-items: center; gap: 16px; height: 100%; padding: 46px 0 4px; }
+.library-scroll { container-type: inline-size; flex: 1; width: min(1190px, 100%); min-height: 0; overflow-y: auto; padding: 0 4px 10px 0; }
+.generator-host { height: 100%; overflow: hidden; }
+.hud { display: grid; flex: none; justify-items: center; gap: 10px; width: min(960px, 100%); padding: 12px; background: linear-gradient(#16171ee8, #0f1016f5); }
+.hud .boost-tool { color: #ffce75; }
+.hud .boost-tool[data-enabled="true"] { color: #92ecac; }
+.hud .quick-tools .tip { z-index: 4; }
+.quick-launch-type { display: flex; justify-content: center; align-items: stretch; gap: 12px; min-width: 0; width: 100%; }
+.hud .vanilla-modes { flex: none; margin: 0; padding: 4px; background: #0c0d12d9; border: 2px solid var(--ink); box-shadow: inset 0 0 0 1px #ffffff10; }
+.hud .vanilla-modes button { min-width: 92px; padding: 0 9px; font-size: 12px; }
+.hud .quick-loaders { width: fit-content; max-width: 100%; margin: 0; }
+.quick-controls { display: grid; grid-template-columns: minmax(120px, .8fr) minmax(170px, 1.2fr) auto auto; align-items: center; gap: 10px; width: 100%; }
+.quick-profile-button { display: flex; align-items: center; gap: 10px; min-width: 0; height: 52px; padding: 0 14px 0 11px; border: 2px solid var(--ink); background: var(--slot); box-shadow: var(--recess); color: var(--text); text-align: left; clip-path: var(--px2); }
+.quick-profile-button:hover { background: #2c303b; }
+.quick-profile-button strong { overflow: hidden; font-size: 14px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.quick-tools { display: flex; gap: 4px; }
+.hud .tool-slot { width: 52px; height: 52px; }
+.hud .vault-trigger { height: 52px; }
+.hud .curseforge-error { width: 100%; margin: 0; }
+
+/* Offline: a quiet badge by the window buttons; pages that need the internet stay closed. */
+.offline-badge { position: absolute; z-index: 10; top: 0; right: 118px; display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px 0 9px; border: 2px solid var(--ink); background: #16171ed9; box-shadow: inset 0 2px 0 var(--rim), inset 0 -2px 0 var(--shade); color: var(--muted); font: 700 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; backdrop-filter: blur(10px); clip-path: var(--px2); animation: fade-in .2s ease; }
+.offline-badge svg { color: var(--danger); }
+.nav-item[data-offline]:disabled { cursor: not-allowed; }
+
+/* Launch progress is the experience bar; on the play screen it rests on the HUD. */
+.launch-progress { position: absolute; z-index: 19; left: 0; right: 0; bottom: 14px; display: grid; gap: 4px; width: min(640px, calc(100% - 24px)); margin: 0 auto; padding: 8px 14px 12px; background: #111218ee; color: var(--text); animation: rise-in .25s ease both; }
+.app-frame[data-page="play"] .launch-progress { top: 46px; bottom: auto; width: min(960px, 100%); }
+.quick-page:has(~ .launch-progress) { padding-top: 128px; }
+.xp-level { justify-self: center; min-height: 18px; color: var(--xp); font: 800 17px/1 var(--mono); text-shadow: 2px 0 var(--ink), -2px 0 var(--ink), 0 2px var(--ink), 0 -2px var(--ink), 2px 2px var(--ink), -2px -2px var(--ink), 2px -2px var(--ink), -2px 2px var(--ink); }
+.xp-bar { position: relative; height: 12px; overflow: hidden; border: 2px solid var(--ink); background: #18240f; box-shadow: inset 0 2px 0 #00000080; }
+.xp-bar::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(100% / 18 - 2px), var(--ink) calc(100% / 18 - 2px) calc(100% / 18)); pointer-events: none; }
+.xp-bar span { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(#c3ff6e, var(--xp) 45%, var(--xp-lo)); box-shadow: 0 0 12px #80e81f88; transition: width .3s ease; }
+.xp-bar span.indeterminate { width: 30%; animation: launch-indeterminate 1.3s ease-in-out infinite; }
+@keyframes launch-indeterminate { from { left: -30%; } to { left: 100%; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(12px); } }
+.launch-progress-row { display: flex; align-items: center; gap: 14px; min-width: 0; margin-top: 6px; }
+.launch-progress-text { display: flex; flex: 1; align-items: baseline; gap: 10px; min-width: 0; }
+.launch-progress-text strong { overflow: hidden; font-size: 13px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.launch-progress-text span { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.launch-progress-numbers { display: flex; gap: 12px; color: var(--muted); font: 600 11px var(--mono); white-space: nowrap; }
+.launch-progress .secondary-button { min-height: 30px; padding: 0 12px; font-size: 11px; }
+
+/* Messages arrive like advancements. */
+.toast { position: absolute; z-index: 20; top: 40px; right: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; width: min(380px, calc(100% - 24px)); padding: 9px; background: #1c1e27f5; box-shadow: inset 0 2px 0 color-mix(in srgb, var(--tone) 75%, transparent), inset 0 -3px 0 var(--shade); color: var(--text); font-size: 12px; line-height: 1.5; animation: toast-in .45s cubic-bezier(.2, .9, .3, 1.2) both; }
+.toast { --tone: var(--accent); }
+.toast[data-kind="success"] { --tone: #6fe08a; }
+.toast[data-kind="error"] { --tone: var(--danger); }
+.toast-icon { display: grid; place-items: center; width: 40px; height: 40px; background: var(--slot); box-shadow: var(--recess); }
+.toast-icon img { width: 28px; height: 28px; filter: drop-shadow(0 2px 0 #00000080); }
+.toast-text { white-space: pre-line; overflow-wrap: anywhere; max-height: 36vh; overflow-y: auto; user-select: text; }
+.toast-text summary { color: var(--accent); cursor: pointer; margin-top: 3px; }
+.toast-text details[open] { color: var(--muted); }
+.toast > button { display: grid; place-items: center; align-self: start; width: 24px; height: 24px; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.toast > button:hover { background: #ffffff14; color: var(--text); }
+@keyframes toast-in { from { opacity: 0; transform: translateX(48px); } }

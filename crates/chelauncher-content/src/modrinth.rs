@@ -1,6 +1,6 @@
 //! Modrinth catalog: an open API without keys, used next to `CurseForge` and as its fallback.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use async_trait::async_trait;
 use chelauncher_core::{ContentProvider, DownloadRequest, ExpectedHash, HashAlgorithm};
@@ -13,7 +13,7 @@ use chelauncher_domain::{
     instance::LoaderType,
 };
 use chelauncher_platform::{SendError, SharedClient, send_with_retry};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -26,7 +26,39 @@ pub struct ModrinthProvider {
     api_base: Url,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportLookup {
+    Offline,
+    Versions,
+    Hashes,
+}
+
+pub(crate) struct ExportDownload {
+    pub sha1: String,
+    pub size: u64,
+    pub url: Url,
+}
+
+/// Project-wide tags can rule out a version, but only a specific file proves a match.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ProjectSupport {
+    slug: String,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    loaders: Vec<String>,
+}
+
 impl ModrinthProvider {
+    /// One metadata request for the entire dialog, independent of the selected loader.
+    pub async fn project_support(&self, slugs: &[&str]) -> Result<Vec<ProjectSupport>> {
+        let ids = serde_json::to_string(slugs)
+            .map_err(|error| DomainError::Internal(error.to_string()))?;
+        self.get_json(&["projects"], &[("ids", ids)], &CancellationToken::new())
+            .await
+    }
+
     pub fn new() -> Result<Self> {
         Self::with_base(DEFAULT_API_BASE)
     }
@@ -79,10 +111,119 @@ impl ModrinthProvider {
         })
     }
 
+    /// With normal export only version IDs leave the machine. Hash matching
+    /// requires the separate, explicit opt-in in the export dialog.
+    pub(crate) async fn export_links(
+        &self,
+        lookup: ExportLookup,
+        keys: &[String],
+    ) -> Result<HashMap<String, ExportDownload>> {
+        let mut files = HashMap::new();
+        let token = CancellationToken::new();
+        for group in keys.chunks(60) {
+            let versions: Vec<RawVersion> = match lookup {
+                ExportLookup::Offline => break,
+                ExportLookup::Versions => {
+                    for id in group {
+                        validate_id(id)?;
+                    }
+                    let query = serde_json::to_string(group)
+                        .map_err(|e| DomainError::Internal(e.to_string()))?;
+                    self.get_json(&["versions"], &[("ids", query)], &token)
+                        .await?
+                }
+                ExportLookup::Hashes => {
+                    if !group
+                        .iter()
+                        .all(|h| h.len() == 128 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+                    {
+                        return Err(DomainError::Conflict(
+                            "Некорректная контрольная сумма файла.".into(),
+                        ));
+                    }
+                    let matches: HashMap<String, RawVersion> = self
+                        .request_json(
+                            &["version_files"],
+                            &[],
+                            Some(serde_json::json!({"algorithm":"sha512", "hashes":group})),
+                            &token,
+                        )
+                        .await?;
+                    matches
+                        .into_iter()
+                        .filter(|(hash, _)| group.contains(hash))
+                        .map(|(_, version)| version)
+                        .collect()
+                }
+            };
+            for version in versions {
+                if lookup == ExportLookup::Versions && !group.contains(&version.id) {
+                    continue;
+                }
+                for file in version.files {
+                    let (Some(sha1), Some(sha512)) = (file.hashes.sha1, file.hashes.sha512) else {
+                        continue;
+                    };
+                    let key = sha512.to_ascii_lowercase();
+                    if lookup == ExportLookup::Hashes && !group.contains(&key) {
+                        continue;
+                    }
+                    let Ok(url) = Url::parse(&file.url) else {
+                        continue;
+                    };
+                    if url.scheme() == "https"
+                        && url.host_str() == Some("cdn.modrinth.com")
+                        && url.port().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                    {
+                        files.insert(
+                            key,
+                            ExportDownload {
+                                sha1,
+                                size: file.size,
+                                url,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// A dependency can name only the version. Read its owning project from Modrinth.
+    pub(crate) async fn version_file(
+        &self,
+        file_id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ContentFile> {
+        validate_id(file_id)?;
+        let version: RawVersion = self
+            .get_json(&["version", file_id], &[], cancellation)
+            .await?;
+        normalize_version(version)
+            .filter(|file| file.file_id == file_id)
+            .ok_or_else(|| DomainError::NotFound {
+                entity: "Modrinth file",
+                id: file_id.into(),
+            })
+    }
+
     async fn get_json<T: DeserializeOwned>(
         &self,
         segments: &[&str],
         query: &[(&str, String)],
+        cancellation: &CancellationToken,
+    ) -> Result<T> {
+        self.request_json(segments, query, None, cancellation).await
+    }
+
+    async fn request_json<T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, String)],
+        body: Option<serde_json::Value>,
         cancellation: &CancellationToken,
     ) -> Result<T> {
         let mut url = self.api_base.clone();
@@ -90,12 +231,12 @@ impl ModrinthProvider {
             .map_err(|()| DomainError::Internal("Modrinth base URL is invalid".into()))?
             .pop_if_empty()
             .extend(segments);
-        let request = self
-            .client
-            .current()
-            .get(url)
-            .query(query)
-            .header("Accept", "application/json");
+        let http = self.client.current();
+        let request = match body {
+            Some(data) => http.post(url).json(&data),
+            None => http.get(url).query(query),
+        }
+        .header("Accept", "application/json");
         let response =
             send_with_retry(request, cancellation)
                 .await
@@ -351,14 +492,7 @@ impl ContentProvider for ModrinthProvider {
         file_id: &str,
         cancellation: CancellationToken,
     ) -> Result<ContentFile> {
-        validate_id(file_id)?;
-        let version: RawVersion = self
-            .get_json(&["version", file_id], &[], &cancellation)
-            .await?;
-        let file = normalize_version(version).ok_or_else(|| DomainError::NotFound {
-            entity: "Modrinth file",
-            id: file_id.into(),
-        })?;
+        let file = self.version_file(file_id, &cancellation).await?;
         if file.project_id != project_id {
             return Err(DomainError::InvalidInput {
                 field: "fileId",
@@ -542,7 +676,15 @@ fn normalize_version(raw: RawVersion) -> Option<ContentFile> {
             .into_iter()
             .filter_map(|dependency| {
                 Some(ContentDependency {
-                    project_id: dependency.project_id?,
+                    project_id: match dependency.project_id {
+                        Some(project) => project,
+                        None if dependency.dependency_type == "required"
+                            && dependency.version_id.is_some() =>
+                        {
+                            String::new()
+                        }
+                        None => return None,
+                    },
                     relation: match dependency.dependency_type.as_str() {
                         "required" => DependencyRelation::Required,
                         "incompatible" => DependencyRelation::Incompatible,
@@ -680,6 +822,8 @@ struct RawFile {
 struct RawHashes {
     #[serde(default)]
     sha1: Option<String>,
+    #[serde(default)]
+    sha512: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -834,6 +978,40 @@ mod tests {
         assert_eq!(details.authors, ["author"]);
         assert_eq!(details.loaders, [LoaderType::Fabric, LoaderType::Quilt]);
         assert!(details.updated_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn preview_metadata_does_not_depend_on_project_page_fields() {
+        let (server, _) = crate::test_support::mock_api(std::collections::HashMap::from([(
+            "/mr/projects".into(),
+            serde_json::json!([
+                {"slug":"sample","game_versions":["1.21.1"],"loaders":["fabric"],"icon_url":"broken"},
+                {"slug":"missing-tags"}
+            ]),
+        )]));
+        let result = server
+            .modrinth()
+            .project_support(&["sample", "missing-tags"])
+            .await
+            .unwrap();
+        assert_eq!(server.requests("/mr/projects").len(), 1);
+        assert_eq!(result[0].slug, "sample");
+        assert_eq!(result[0].game_versions, ["1.21.1"]);
+        assert_eq!(result[0].loaders, ["fabric"]);
+        assert!(result[1].game_versions.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs network access to api.modrinth.com"]
+    async fn live_boost_support() {
+        let provider = ModrinthProvider::new().unwrap();
+        let data = provider
+            .project_support(&["sodium", "voxy", "memoryleakfix"])
+            .await
+            .unwrap();
+        assert!(data.iter().any(
+            |entry| entry.slug == "sodium" && entry.game_versions.iter().any(|v| v == "1.21.1")
+        ));
     }
 
     #[test]

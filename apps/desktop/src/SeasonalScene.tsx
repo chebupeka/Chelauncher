@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import leafAtlas from "./assets/seasons/autumn-leaves.png";
 import petalAtlas from "./assets/seasons/spring-petals.png";
 import { startAtmosphere } from "./atmosphere";
@@ -21,11 +21,22 @@ export function readAtmospherePreference() {
   catch { return true; }
 }
 
-export function SeasonalScene({ season, enabled }: { season: Season; enabled: boolean }) {
+function listenForVisibility(update: () => void) {
+  document.addEventListener("visibilitychange", update);
+  return () => document.removeEventListener("visibilitychange", update);
+}
+
+export function SeasonalScene({ season, enabled, releaseWhileHidden = false }: {
+  season: Season;
+  enabled: boolean;
+  releaseWhileHidden?: boolean;
+}) {
+  const hidden = useSyncExternalStore(listenForVisibility, () => document.hidden);
+  const active = enabled && season !== "summer" && !(releaseWhileHidden && hidden);
   const canvas = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
-    if (!canvas.current || !enabled || season === "summer") return;
+    if (!canvas.current || !active) return;
     const surface = canvas.current;
     const atlas = season === "spring" ? petalAtlas : leafAtlas;
     let stop = startAtmosphere(surface, atlas, season);
@@ -37,8 +48,10 @@ export function SeasonalScene({ season, enabled }: { season: Season; enabled: bo
     return () => {
       surface.removeEventListener("webglcontextrestored", restore);
       stop();
+      // Release the backing store as well as textures and shader resources.
+      if (document.hidden) { surface.width = 1; surface.height = 1; }
     };
-  }, [enabled, season]);
+  }, [active, season]);
 
-  return <canvas ref={canvas} className="seasonal-scene" aria-hidden="true" data-season={season} hidden={!enabled || season === "summer"} />;
+  return <canvas ref={canvas} className="seasonal-scene" aria-hidden="true" data-season={season} hidden={!active} />;
 }

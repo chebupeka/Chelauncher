@@ -1,6 +1,14 @@
+mod benchmark;
+mod covers;
+mod exchange;
 mod launch_status;
+mod mod_tools;
+mod operations;
 mod skin_server;
 mod skins;
+mod together;
+mod tuning;
+mod wardrobe;
 
 use std::{
     collections::HashSet,
@@ -11,13 +19,13 @@ use std::{
 
 use chelauncher_content::{
     AiModel, AssetRequest, BOOST_EXTRAS, BOOST_MODS, BoostMod, BoostOptions, BoostReport,
-    ContentSources, CurseForgeConnection, CurseForgeInstaller, GeneratedModpack, ModUpdateReport,
-    ModpackGenerator, ModpackRequest, ModrinthProvider, OpenRouterClient, RenderEngine,
-    render_engines,
+    ContentSources, CurseForgeConnection, CurseForgeInstaller, GeneratedModpack, ModPreview,
+    ModUpdateReport, ModpackGenerator, ModpackRequest, ModrinthProvider, OpenRouterClient,
+    RenderEngine, render_engines,
 };
 use chelauncher_core::{
-    ContentProvider, CreateInstanceRequest, InstanceService, LaunchOptions, LaunchService,
-    LaunchServiceDependencies, LoaderProvider, LoaderRegistry, LoaderVersion,
+    ContentProvider, CreateInstanceRequest, InstanceService, LaunchIntent, LaunchOptions,
+    LaunchService, LaunchServiceDependencies, LoaderProvider, LoaderRegistry, LoaderVersion,
     MinecraftMetadataProvider, OfflineAuthenticationProvider, ProfileService, SettingsService,
 };
 use chelauncher_domain::{
@@ -26,7 +34,7 @@ use chelauncher_domain::{
     instance::{InstanceManifest, InstanceOrigin, InstanceState, LoaderSpec, LoaderType},
     launch::{LaunchPlan, ProcessExit},
     profile::{Profile, SkinModel},
-    settings::{GlobalSettings, recommended_memory_mib},
+    settings::{GlobalSettings, VanillaMode, recommended_memory_mib, vanilla_memory_mib},
     version::MinecraftVersionSummary,
 };
 use chelauncher_minecraft::{
@@ -59,12 +67,18 @@ struct AppState {
     minecraft: Arc<dyn MinecraftMetadataProvider>,
     curseforge: Arc<CurseForgeConnection>,
     content_installer: CurseForgeInstaller,
+    launch_installer: CurseForgeInstaller,
     /// `CurseForge` and Modrinth together; each fills the other's gaps.
     sources: ContentSources,
+    modrinth: Arc<ModrinthProvider>,
     modpack_generator: Option<ModpackGenerator>,
     openrouter: Option<Arc<OpenRouterClient>>,
     generation: Arc<std::sync::Mutex<Option<CancellationToken>>>,
-    game_operation: Arc<tokio::sync::RwLock<()>>,
+    operations: Arc<operations::Operations>,
+    benchmark: Arc<benchmark::Session>,
+    together: Arc<together::Session>,
+    server_java: Arc<TemurinJavaRuntimeManager>,
+    server_downloads: Arc<HttpDownloadManager>,
     launch_status: Arc<LaunchStatus>,
     physical_memory_mib: Arc<OnceLock<u64>>,
     authlib_injector: AuthlibInjector,
@@ -82,13 +96,6 @@ impl AppState {
     /// Where official versions keep their saves when started without a pack.
     fn quick_launch_directory(&self) -> PathBuf {
         quick_launch_directory(&self.paths)
-    }
-
-    /// Installs and mod changes share the read side: many at once, never during a game.
-    fn content_guard(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, CommandError> {
-        self.game_operation
-            .try_read()
-            .map_err(|_| DomainError::Conflict("Дождитесь завершения игры.".into()).into())
     }
 }
 
@@ -182,11 +189,11 @@ async fn delete_instance(
     state: State<'_, AppState>,
     instance_id: uuid::Uuid,
 ) -> Result<(), CommandError> {
+    if state.together.hosting(instance_id) {
+        return Err(tuning::conflict("Остановите сервер Together перед удалением сборки.").into());
+    }
     // Nothing may read or write the pack's files while its folder disappears.
-    let _guard = state
-        .game_operation
-        .try_write()
-        .map_err(|_| DomainError::Conflict("Дождитесь завершения игры или установки.".into()))?;
+    let _guard = state.operations.change(instance_id)?;
     state
         .instances
         .delete(instance_id)
@@ -214,16 +221,23 @@ async fn launch_instance(
     state: State<'_, AppState>,
     instance_id: uuid::Uuid,
     profile_id: uuid::Uuid,
+    without_optimizations: Option<bool>,
+    together_session: Option<uuid::Uuid>,
 ) -> Result<ProcessExit, CommandError> {
-    let _guard = state
-        .game_operation
-        .try_write()
-        .map_err(|_| DomainError::Conflict("Дождитесь завершения игры или установки.".into()))?;
+    let _guard = state.operations.launch(Some(instance_id))?;
+    if let Some(id) = together_session {
+        state.together.destination(instance_id, profile_id, id)?;
+    }
     let cancellation = state.launch_status.begin();
     let result = async {
         let plan = state
             .launch
-            .prepare(instance_id, profile_id, cancellation.clone())
+            .prepare(
+                instance_id,
+                profile_id,
+                launch_intent(without_optimizations),
+                cancellation.clone(),
+            )
             .await;
         let mut plan = cancelled_as_message(plan, &cancellation)?;
         let instance = state.instances.get(instance_id).await?;
@@ -242,7 +256,17 @@ async fn launch_instance(
             &cancellation,
         )
         .await?;
-        run_with_hidden_launcher(&app, &state, &plan).await
+        if let Some(id) = together_session {
+            // The room may have closed while installing the game. Never use a stale port.
+            state.together.add_launch_args(
+                &mut plan.game_args,
+                &instance.minecraft_version,
+                instance_id,
+                profile_id,
+                id,
+            )?;
+        }
+        run_with_minimized_launcher(&app, &state, &plan).await
     }
     .await;
     state.launch_status.finish();
@@ -256,11 +280,9 @@ async fn launch_version(
     minecraft_version: String,
     loader_type: Option<LoaderType>,
     profile_id: uuid::Uuid,
+    without_optimizations: Option<bool>,
 ) -> Result<ProcessExit, CommandError> {
-    let _guard = state
-        .game_operation
-        .try_write()
-        .map_err(|_| DomainError::Conflict("Дождитесь завершения игры или установки.".into()))?;
+    let _guard = state.operations.launch(None)?;
     let cancellation = state.launch_status.begin();
     let loader_type = loader_type.unwrap_or(LoaderType::Vanilla);
     let result = async {
@@ -270,6 +292,7 @@ async fn launch_version(
                 minecraft_version.clone(),
                 loader_type,
                 profile_id,
+                launch_intent(without_optimizations),
                 cancellation.clone(),
             )
             .await;
@@ -284,11 +307,19 @@ async fn launch_version(
             &cancellation,
         )
         .await?;
-        run_with_hidden_launcher(&app, &state, &plan).await
+        run_with_minimized_launcher(&app, &state, &plan).await
     }
     .await;
     state.launch_status.finish();
     result
+}
+
+fn launch_intent(without_optimizations: Option<bool>) -> LaunchIntent {
+    if without_optimizations == Some(true) {
+        LaunchIntent::WithoutOptimizations
+    } else {
+        LaunchIntent::Play
+    }
 }
 
 fn cancelled_as_message(
@@ -319,6 +350,9 @@ fn launch_progress(state: State<'_, AppState>) -> LaunchProgressView {
 /// Brings the menu themes mod into a modded game. The themes are cosmetic, so a failure
 /// only leaves the vanilla menu and never stops the launch.
 async fn prepare_menu_mod(plan: &LaunchPlan, minecraft_version: &str, loader_type: LoaderType) {
+    if loader_type == LoaderType::Vanilla {
+        return;
+    }
     let _ = chelauncher_content::ensure_menu_mod(
         &plan.working_directory,
         minecraft_version,
@@ -338,27 +372,29 @@ async fn prepare_skin(
     loader_type: LoaderType,
     cancellation: &CancellationToken,
 ) -> Result<Option<SkinServer>, CommandError> {
-    // Without the network the game starts as it is; the mod comes with a later launch.
-    let _ = tokio::time::timeout(
-        SKIN_SETUP_TIMEOUT,
-        state.content_installer.ensure_skin_mod(
-            &state.sources,
-            &plan.working_directory,
-            minecraft_version,
-            loader_type,
-            cancellation.clone(),
-        ),
-    )
-    .await;
+    if loader_type != LoaderType::Vanilla {
+        // Optional cosmetics must not stall entering the game on a slow service.
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            state.launch_installer.ensure_skin_mod(
+                &state.sources,
+                &plan.working_directory,
+                minecraft_version,
+                loader_type,
+                cancellation.clone(),
+            ),
+        )
+        .await;
+    }
     if cancellation.is_cancelled() {
         return Err(DomainError::Conflict("Запуск отменён.".into()).into());
     }
     let Ok(profile) = state.profiles.get(profile_id).await else {
         return Ok(None);
     };
-    let _ =
-        skins::place_for_game(&state.skins_directory(), &profile, &plan.working_directory).await;
     if loader_type != LoaderType::Vanilla {
+        let _ = skins::place_for_game(&state.skins_directory(), &profile, &plan.working_directory)
+            .await;
         return Ok(None);
     }
     let server = tokio::time::timeout(
@@ -373,7 +409,20 @@ async fn prepare_skin(
         return Err(DomainError::Conflict("Запуск отменён.".into()).into());
     }
     if let Some((server, agent)) = &server {
-        plan.jvm_args.splice(0..0, server.jvm_args(agent));
+        #[cfg(windows)]
+        if !chelauncher_minecraft::native_agent_path_supported(&plan.java_executable, agent).await {
+            return Ok(None);
+        }
+        let Ok(path) = chelauncher_minecraft::java_agent_path(agent, &plan.working_directory)
+        else {
+            return Ok(None);
+        };
+        // CJAVA validates original class bytes before any skin transformation.
+        if plan.vanilla.render_agent || plan.vanilla.measure_frames() {
+            plan.jvm_args.extend(server.jvm_args(&path));
+        } else {
+            plan.jvm_args.splice(0..0, server.jvm_args(&path));
+        }
     }
     Ok(server.map(|(server, _)| server))
 }
@@ -417,8 +466,8 @@ async fn serve_vanilla_skin(
     Ok(Some((server, agent)))
 }
 
-/// Hides the launcher while Minecraft runs and brings it back when the game exits.
-async fn run_with_hidden_launcher(
+/// Leave the launcher reachable from the taskbar for other packs.
+async fn run_with_minimized_launcher(
     app: &tauri::AppHandle,
     state: &AppState,
     plan: &LaunchPlan,
@@ -426,8 +475,9 @@ async fn run_with_hidden_launcher(
     let window = app.get_webview_window("main");
     // Window visibility is cosmetic; it must never block or fail the launch.
     if let Some(window) = &window {
-        let _ = window.hide();
+        let _ = window.minimize();
     }
+    state.launch_status.running();
     let result = state.launch.run_plan(plan, CancellationToken::new()).await;
     if let Some(window) = &window {
         let _ = window.show();
@@ -442,6 +492,8 @@ async fn run_with_hidden_launcher(
 struct SystemMemory {
     total_mib: Option<u64>,
     recommended_mib: Option<u32>,
+    #[serde(rename = "vanillaMib")]
+    vanilla_limits: Option<[u32; 3]>,
 }
 
 #[tauri::command]
@@ -451,7 +503,21 @@ fn system_memory(state: State<'_, AppState>) -> SystemMemory {
     SystemMemory {
         total_mib: total,
         recommended_mib: total.map(recommended_memory_mib),
+        vanilla_limits: total.map(|ram| [8, 21, 25].map(|major| vanilla_memory_mib(ram, major))),
     }
+}
+
+#[tauri::command]
+async fn set_vanilla_options(
+    state: State<'_, AppState>,
+    mode: VanillaMode,
+    measure: bool,
+) -> Result<(), CommandError> {
+    state
+        .settings
+        .set_vanilla_options(mode, measure)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -519,13 +585,25 @@ async fn open_log(state: State<'_, AppState>, path: PathBuf) -> Result<(), Comma
 }
 
 #[tauri::command]
+async fn mod_inventory(
+    state: State<'_, AppState>,
+    instance_id: uuid::Uuid,
+) -> Result<Vec<ModPreview>, CommandError> {
+    state
+        .content_installer
+        .mod_inventory(instance_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 async fn set_mod_enabled(
     state: State<'_, AppState>,
     instance_id: uuid::Uuid,
     mod_id: uuid::Uuid,
     enabled: bool,
 ) -> Result<InstanceManifest, CommandError> {
-    let _guard = state.content_guard()?;
+    let _guard = state.operations.change(instance_id)?;
     state
         .content_installer
         .set_mod_enabled(instance_id, mod_id, enabled)
@@ -539,7 +617,7 @@ async fn remove_mod(
     instance_id: uuid::Uuid,
     mod_id: uuid::Uuid,
 ) -> Result<InstanceManifest, CommandError> {
-    let _guard = state.content_guard()?;
+    let _guard = state.operations.change(instance_id)?;
     state
         .content_installer
         .remove_mod(instance_id, mod_id)
@@ -552,7 +630,7 @@ async fn update_mods(
     state: State<'_, AppState>,
     instance_id: uuid::Uuid,
 ) -> Result<ModUpdateReport, CommandError> {
-    let _guard = state.content_guard()?;
+    let _guard = state.operations.change(instance_id)?;
     state
         .content_installer
         .update_mods(&state.sources, instance_id, CancellationToken::new())
@@ -566,7 +644,7 @@ async fn install_fps_boost(
     instance_id: uuid::Uuid,
     options: Option<BoostOptions>,
 ) -> Result<BoostReport, CommandError> {
-    let _guard = state.content_guard()?;
+    let _guard = state.operations.change(instance_id)?;
     state
         .content_installer
         .install_fps_boost(
@@ -593,6 +671,24 @@ struct BoostCatalog {
     engines: Vec<BoostEngineView>,
     core: &'static [BoostMod],
     extras: &'static [BoostMod],
+}
+
+/// Optional preview data. Installation still checks individual releases and local JARs.
+#[tauri::command]
+async fn fps_boost_support(
+    state: State<'_, AppState>,
+) -> Result<Vec<chelauncher_content::modrinth::ProjectSupport>, CommandError> {
+    let slugs: Vec<_> = BOOST_MODS
+        .iter()
+        .chain(BOOST_EXTRAS)
+        .flat_map(|item| item.slugs.iter().copied())
+        .chain(["sodium-extra", "rubidium-extra", "vulkanmod-extra"])
+        .collect();
+    state
+        .modrinth
+        .project_support(&slugs)
+        .await
+        .map_err(Into::into)
 }
 
 /// What FPS boost offers for this loader, for the choices shown before installing.
@@ -684,7 +780,7 @@ async fn install_content_mod(
     project_id: String,
     file_id: Option<String>,
 ) -> Result<InstanceManifest, CommandError> {
-    let _guard = state.content_guard()?;
+    let _guard = state.operations.download(Some(instance_id))?;
     state
         .content_installer
         .install_mod(
@@ -710,19 +806,10 @@ async fn install_content_asset(
     project_id: String,
     file_id: Option<String>,
 ) -> Result<String, CommandError> {
-    let _guard = state.content_guard()?;
+    let _guard = state.operations.download(instance_id)?;
     let (directory, version) = match (instance_id, minecraft_version) {
         (Some(instance_id), _) => {
-            let instance = state
-                .instances
-                .list()
-                .await?
-                .into_iter()
-                .find(|instance| instance.id == instance_id)
-                .ok_or_else(|| DomainError::NotFound {
-                    entity: "instance",
-                    id: instance_id.to_string(),
-                })?;
+            let instance = state.instances.get(instance_id).await?;
             (
                 state.launch.instance_game_directory(instance_id).await?,
                 instance.minecraft_version,
@@ -789,10 +876,7 @@ async fn repair_game(
     loader_type: Option<LoaderType>,
     profile_id: uuid::Uuid,
 ) -> Result<RepairReport, CommandError> {
-    let _guard = state
-        .game_operation
-        .try_write()
-        .map_err(|_| DomainError::Conflict("Дождитесь завершения игры или установки.".into()))?;
+    let _guard = state.operations.launch(instance_id)?;
     let cancellation = state.launch_status.begin();
     let before = state.launch_status.view().bytes_received;
     let result = async {
@@ -800,11 +884,16 @@ async fn repair_game(
             (Some(instance_id), _) => {
                 let plan = state
                     .launch
-                    .prepare(instance_id, profile_id, cancellation.clone())
+                    .prepare(
+                        instance_id,
+                        profile_id,
+                        LaunchIntent::Repair,
+                        cancellation.clone(),
+                    )
                     .await;
                 cancelled_as_message(plan, &cancellation)?;
                 state
-                    .content_installer
+                    .launch_installer
                     .restore_mod_files(&state.sources, instance_id, cancellation.clone())
                     .await?
             }
@@ -815,6 +904,7 @@ async fn repair_game(
                         version,
                         loader_type.unwrap_or(LoaderType::Vanilla),
                         profile_id,
+                        LaunchIntent::Repair,
                         cancellation.clone(),
                     )
                     .await;
@@ -1025,7 +1115,7 @@ async fn install_curseforge_mod(
     project_id: String,
     file_id: String,
 ) -> Result<InstanceManifest, CommandError> {
-    let _guard = state.content_guard()?;
+    let _guard = state.operations.download(Some(instance_id))?;
     state
         .content_installer
         .install_mod(
@@ -1048,7 +1138,6 @@ async fn install_curseforge_modpack(
     display_name: String,
     directory_name: String,
 ) -> Result<InstanceManifest, CommandError> {
-    let _guard = state.content_guard()?;
     state
         .content_installer
         .install_modpack(
@@ -1137,7 +1226,11 @@ fn show_startup_splash(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-fn finish_startup(app: tauri::AppHandle) -> Result<(), String> {
+fn finish_startup(app: tauri::AppHandle, success: Option<bool>) -> Result<(), String> {
+    if startup_check::enabled() {
+        app.exit(i32::from(success != Some(true)));
+        return Ok(());
+    }
     let main = app
         .get_webview_window("main")
         .ok_or("Main window is unavailable")?;
@@ -1150,6 +1243,92 @@ fn finish_startup(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+mod feature_flow;
+mod startup_check;
+
+async fn initialize(paths: AppPaths) -> chelauncher_domain::Result<AppState> {
+    paths.ensure_layout().await?;
+    let store = Arc::new(SqliteStore::open(paths.database.clone(), paths.instances.clone()).await?);
+    let metadata = MetadataCache::new(paths.cache.join("metadata"), METADATA_TTL);
+    let minecraft = Arc::new(OfficialMinecraftMetadataProvider::new(metadata.clone())?);
+    let downloads = Arc::new(HttpDownloadManager::new()?);
+    let launch_status = Arc::new(LaunchStatus::new(downloads.activity()));
+    let physical_memory_mib = Arc::new(OnceLock::new());
+    let extractor = Arc::new(SafeZipExtractor);
+    let installer = Arc::new(VanillaMinecraftInstaller::new(
+        minecraft.clone(),
+        downloads.clone(),
+        extractor.clone(),
+        MinecraftDirectories::from_minecraft_root(&paths.minecraft),
+    ));
+    let loaders = loader_registry(&downloads, &paths, &metadata)?;
+    let java = Arc::new(TemurinJavaRuntimeManager::new(
+        paths.java.clone(),
+        downloads.clone(),
+        extractor.clone(),
+    )?);
+    let launch = LaunchService::new(LaunchServiceDependencies {
+        quick_launch_directory: quick_launch_directory(&paths),
+        instances: store.clone(),
+        profiles: store.clone(),
+        settings: store.clone(),
+        authentication: Arc::new(OfflineAuthenticationProvider),
+        minecraft: installer,
+        instance_assets: Arc::new(MinecraftInstanceAssetManager),
+        java: java.clone(),
+        loaders: loaders.clone(),
+        planner: Arc::new(VanillaLaunchPlanner::new()),
+        runner: Arc::new(TokioProcessRunner::new(paths.logs.clone())),
+        progress: launch_status.clone(),
+        physical_memory_mib: physical_memory_mib.clone(),
+    });
+    let curseforge = Arc::new(CurseForgeConnection::bundled(BUNDLED_CURSEFORGE_API_KEY)?);
+    let openrouter = OpenRouterClient::bundled(BUNDLED_OPENROUTER_API_KEY)?.map(Arc::new);
+    let modrinth = Arc::new(ModrinthProvider::new()?);
+    let sources = ContentSources::new(curseforge.provider().ok(), modrinth.clone());
+    let authlib_injector = AuthlibInjector::new(
+        paths.runtime.join("authlib-injector"),
+        Arc::new(downloads.separate_progress()),
+    )?;
+    let content_installer = CurseForgeInstaller::new(
+        store.clone(),
+        // Background content must not advance Minecraft launch progress.
+        Arc::new(downloads.separate_progress()),
+        extractor,
+        loaders.clone(),
+        paths.instances.clone(),
+        paths.temp.clone(),
+    );
+    Ok(AppState {
+        profiles: ProfileService::new(store.clone()),
+        instances: InstanceService::new(store.clone(), minecraft.clone(), loaders.clone()),
+        launch,
+        loaders,
+        settings: SettingsService::new(store.clone()),
+        minecraft,
+        curseforge,
+        together: Arc::default(),
+        server_java: java,
+        server_downloads: Arc::new(downloads.separate_progress()),
+        launch_installer: content_installer.with_downloads(downloads),
+        content_installer,
+        sources,
+        modrinth,
+        modpack_generator: openrouter.clone().map(ModpackGenerator::new),
+        openrouter,
+        generation: Arc::new(std::sync::Mutex::new(None)),
+        operations: Arc::default(),
+        benchmark: Arc::default(),
+        launch_status,
+        physical_memory_mib,
+        authlib_injector,
+        skin_key: Arc::new(tokio::sync::OnceCell::new()),
+        connection: ConnectionProbe::new()?,
+        paths,
+    })
+}
+
 /// Starts the desktop application and composes all infrastructure adapters.
 ///
 /// # Panics
@@ -1158,85 +1337,23 @@ fn finish_startup(app: tauri::AppHandle) -> Result<(), String> {
 /// directory, local state cannot be initialized, or Tauri cannot create its
 /// main window. Runtime/domain failures are returned to the UI as typed errors.
 pub fn run() {
-    let paths = AppPaths::discover().expect("application data path must be available");
-    let state = tauri::async_runtime::block_on(async {
-        paths.ensure_layout().await?;
-        let store =
-            Arc::new(SqliteStore::open(paths.database.clone(), paths.instances.clone()).await?);
-        let metadata = MetadataCache::new(paths.cache.join("metadata"), METADATA_TTL);
-        let minecraft = Arc::new(OfficialMinecraftMetadataProvider::new(metadata.clone())?);
-        let downloads = Arc::new(HttpDownloadManager::new()?);
-        let launch_status = Arc::new(LaunchStatus::new(downloads.activity()));
-        let physical_memory_mib = Arc::new(OnceLock::new());
-        let extractor = Arc::new(SafeZipExtractor);
-        let installer = Arc::new(VanillaMinecraftInstaller::new(
-            minecraft.clone(),
-            downloads.clone(),
-            extractor.clone(),
-            MinecraftDirectories::from_minecraft_root(&paths.minecraft),
-        ));
-        let loaders = loader_registry(&downloads, &paths, &metadata)?;
-        let launch = LaunchService::new(LaunchServiceDependencies {
-            quick_launch_directory: quick_launch_directory(&paths),
-            instances: store.clone(),
-            profiles: store.clone(),
-            settings: store.clone(),
-            authentication: Arc::new(OfflineAuthenticationProvider),
-            minecraft: installer,
-            instance_assets: Arc::new(MinecraftInstanceAssetManager),
-            java: Arc::new(TemurinJavaRuntimeManager::new(
-                paths.java.clone(),
-                downloads.clone(),
-                extractor.clone(),
-            )?),
-            loaders: loaders.clone(),
-            planner: Arc::new(VanillaLaunchPlanner::new()),
-            runner: Arc::new(TokioProcessRunner::new(paths.logs.clone())),
-            progress: launch_status.clone(),
-            physical_memory_mib: physical_memory_mib.clone(),
-        });
-        let curseforge = Arc::new(CurseForgeConnection::bundled(BUNDLED_CURSEFORGE_API_KEY)?);
-        let openrouter = OpenRouterClient::bundled(BUNDLED_OPENROUTER_API_KEY)?.map(Arc::new);
-        let sources = ContentSources::new(
-            curseforge.provider().ok(),
-            Arc::new(ModrinthProvider::new()?),
-        );
-        let authlib_injector =
-            AuthlibInjector::new(paths.runtime.join("authlib-injector"), downloads.clone())?;
-        let content_installer = CurseForgeInstaller::new(
-            store.clone(),
-            downloads,
-            extractor,
-            loaders.clone(),
-            paths.instances.clone(),
-            paths.temp.clone(),
-        );
-        Ok::<AppState, chelauncher_domain::DomainError>(AppState {
-            profiles: ProfileService::new(store.clone()),
-            instances: InstanceService::new(store.clone(), minecraft.clone(), loaders.clone()),
-            launch,
-            loaders,
-            settings: SettingsService::new(store.clone()),
-            minecraft,
-            curseforge,
-            content_installer,
-            sources,
-            modpack_generator: openrouter.clone().map(ModpackGenerator::new),
-            openrouter,
-            generation: Arc::new(std::sync::Mutex::new(None)),
-            game_operation: Arc::new(tokio::sync::RwLock::new(())),
-            launch_status,
-            physical_memory_mib,
-            authlib_injector,
-            skin_key: Arc::new(tokio::sync::OnceCell::new()),
-            connection: ConnectionProbe::new()?,
-            paths: paths.clone(),
-        })
-    })
-    .expect("launcher core initialization failed");
-    detect_memory(state.physical_memory_mib.clone());
-    warm_version_lists(&state);
-    serve(state);
+    let scratch = startup_check::enabled().then(|| {
+        tempfile::Builder::new()
+            .prefix("chelauncher-check-")
+            .tempdir()
+            .expect("temporary directory is required for self-check")
+    });
+    let paths = scratch.as_ref().map_or_else(
+        || AppPaths::discover().expect("application data path must be available"),
+        |root| AppPaths::from_root(root.path().join("data")),
+    );
+    let state = tauri::async_runtime::block_on(initialize(paths))
+        .expect("launcher core initialization failed");
+    if scratch.is_none() {
+        detect_memory(state.physical_memory_mib.clone());
+        warm_version_lists(&state);
+    }
+    serve(state, scratch);
 }
 
 fn quick_launch_directory(paths: &AppPaths) -> PathBuf {
@@ -1309,69 +1426,141 @@ fn detect_memory(memory: Arc<OnceLock<u64>>) {
     });
 }
 
-fn serve(state: AppState) {
-    tauri::Builder::default()
+fn serve(state: AppState, scratch: Option<tempfile::TempDir>) {
+    let mut context = tauri::generate_context!();
+    let check_root = scratch.as_ref().map(|d| d.path().to_path_buf());
+    if check_root.is_some() {
+        for window in &mut context.config_mut().app.windows {
+            window.create = false;
+        }
+    }
+    let builder = tauri::Builder::default()
+        .setup(move |app| match &check_root {
+            Some(root) => startup_check::setup(app, root),
+            None => Ok(()),
+        })
         // Paste from the launcher's own right-click menu; the WebView would otherwise ask like a website.
         .plugin(tauri_plugin_clipboard_manager::init())
         // The launcher is its main window: once it closes, nothing else (like a leftover
         // hidden splash) may keep the process running in the background.
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                window.app_handle().exit(0);
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                // Dropping the process runner would kill the active Java process.
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if window.state::<AppState>().launch_status.view().running
+                        || window.state::<AppState>().together.running() =>
+                {
+                    api.prevent_close();
+                    let _ = window.minimize();
+                }
+                tauri::WindowEvent::Destroyed if !startup_check::enabled() => {
+                    window.app_handle().exit(0);
+                }
+                _ => {}
             }
         })
-        .manage(state)
-        .invoke_handler(tauri::generate_handler![
-            show_startup_splash,
-            finish_startup,
-            list_profiles,
-            create_offline_profile,
-            list_instances,
-            create_vanilla_instance,
-            create_instance,
-            delete_instance,
-            list_loader_versions,
-            launch_instance,
-            launch_version,
-            get_settings,
-            set_global_memory,
-            list_minecraft_versions,
-            curseforge_configured,
-            search_curseforge,
-            list_curseforge_files,
-            install_curseforge_mod,
-            install_curseforge_modpack,
-            ai_configured,
-            list_ai_models,
-            generate_modpack,
-            cancel_modpack_generation,
-            cancel_launch,
-            launch_progress,
-            system_memory,
-            set_launch_options,
-            open_instance_folder,
-            open_version_folder,
-            open_log,
-            set_mod_enabled,
-            remove_mod,
-            update_mods,
-            set_profile_skin,
-            set_profile_skin_model,
-            clear_profile_skin,
-            get_profile_skin,
-            search_content,
-            content_details,
-            open_link,
-            install_fps_boost,
-            fps_boost_mods,
-            list_content_files,
-            install_content_mod,
-            install_content_asset,
-            loader_game_versions,
-            repair_game,
-            list_installed_games,
-            check_connection,
-        ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Chelauncher");
+        .manage(state);
+    let builder = register_commands(builder);
+    if let Some(root) = scratch {
+        let code = builder
+            .build(context)
+            .expect("failed to create test launcher")
+            .run_return(|_, _| {});
+        drop(root);
+        std::process::exit(code);
+    }
+    builder.run(context).expect("failed to run Chelauncher");
+}
+
+fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder.invoke_handler(tauri::generate_handler![
+        show_startup_splash,
+        finish_startup,
+        list_profiles,
+        create_offline_profile,
+        list_instances,
+        create_vanilla_instance,
+        create_instance,
+        delete_instance,
+        list_loader_versions,
+        launch_instance,
+        launch_version,
+        get_settings,
+        set_global_memory,
+        list_minecraft_versions,
+        curseforge_configured,
+        search_curseforge,
+        list_curseforge_files,
+        install_curseforge_mod,
+        install_curseforge_modpack,
+        exchange::import_mrpack,
+        exchange::export_mrpack,
+        together::together_preview,
+        together::together_folder,
+        together::together_status,
+        together::start_together,
+        together::together_networks,
+        together::rooms::share_together,
+        together::rooms::invite_together,
+        together::rooms::revoke_together,
+        together::rooms::join_together,
+        together::stop_together,
+        wardrobe::wardrobe_page,
+        wardrobe::wardrobe_texture,
+        wardrobe::export_skin,
+        covers::pack_cover,
+        covers::select_cover,
+        covers::set_pack_cover,
+        exchange::install_modrinth_pack,
+        ai_configured,
+        list_ai_models,
+        generate_modpack,
+        cancel_modpack_generation,
+        cancel_launch,
+        launch_progress,
+        system_memory,
+        benchmark::benchmark_worlds,
+        benchmark::benchmark_status,
+        benchmark::arm_benchmark,
+        benchmark::run_benchmark,
+        tuning::hardware_profile,
+        tuning::choose_runtime,
+        tuning::set_pack_runtime,
+        tuning::video_options,
+        set_launch_options,
+        set_vanilla_options,
+        open_instance_folder,
+        open_version_folder,
+        open_log,
+        mod_inventory,
+        mod_tools::preview_mod_updates,
+        mod_tools::update_selected_mods,
+        mod_tools::pin_mod,
+        mod_tools::batch_mods,
+        mod_tools::install_local_jars,
+        mod_tools::duplicate_jars,
+        set_mod_enabled,
+        remove_mod,
+        update_mods,
+        set_profile_skin,
+        set_profile_skin_model,
+        clear_profile_skin,
+        get_profile_skin,
+        search_content,
+        content_details,
+        open_link,
+        install_fps_boost,
+        fps_boost_mods,
+        fps_boost_support,
+        list_content_files,
+        install_content_mod,
+        install_content_asset,
+        loader_game_versions,
+        repair_game,
+        list_installed_games,
+        check_connection,
+    ])
 }

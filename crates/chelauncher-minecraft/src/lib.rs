@@ -1,4 +1,5 @@
 pub mod arguments;
+mod asset_cache;
 pub mod authlib_injector;
 pub mod fabric;
 pub mod forge;
@@ -11,6 +12,7 @@ pub mod loader_registry;
 pub mod manifest;
 pub mod metadata;
 pub mod metadata_cache;
+mod optimizer;
 pub mod rules;
 pub mod vanilla;
 
@@ -19,10 +21,13 @@ pub use fabric::FabricLoaderProvider;
 pub use forge::ForgeLoaderProvider;
 pub use install::{MinecraftDirectories, VanillaMinecraftInstaller};
 pub use instance_assets::MinecraftInstanceAssetManager;
+#[cfg(windows)]
+pub use java::native_agent_path_supported;
 pub use java::{SystemJavaRuntimeManager, TemurinJavaRuntimeManager};
 pub use launch::VanillaLaunchPlanner;
 pub use loader_registry::StaticLoaderRegistry;
 pub use manifest::OfficialMinecraftMetadataProvider;
 pub use metadata::VersionMetadata;
 pub use metadata_cache::{CachedLoaderProvider, MetadataCache};
+pub use optimizer::java_agent_path;
 pub use vanilla::VanillaLoaderProvider;

@@ -1,0 +1,279 @@
+.together-indicator {
+  position: absolute;
+  z-index: 11;
+  right: 226px;
+  top: 3px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 230px;
+  white-space: nowrap;
+  overflow: hidden;
+  padding: 5px 10px;
+  background: #1a2933;
+  border: 1px solid #576d75;
+  color: var(--text);
+  font-size: 12px;
+}
+.together-indicator i {
+  display: block;
+  width: 8px;
+  height: 8px;
+  background: #d7ad55;
+  flex-shrink: 0;
+}
+.together-indicator i.connected {
+  background: #83de97;
+}
+.together-controls {
+  display: grid;
+  grid-template-columns: 2.1fr 1fr 1fr 1.15fr;
+  gap: 12px;
+}
+.together-controls label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.together-controls :is(input, select) {
+  width: 100%;
+}
+.together-log {
+  background: #0d0e13;
+  color: #dce7dc;
+  max-height: 34vh;
+  min-height: 110px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  padding: 14px;
+  font:
+    12px/1.6 Consolas,
+    monospace;
+}
+.together-mods {
+  max-height: 225px;
+  overflow: auto;
+}
+.together-mods .panel-item {
+  flex-shrink: 0;
+}
+.together-mods .panel-item > small {
+  max-width: 45%;
+}
+.together summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+.together details p {
+  margin-top: 8px;
+}
+.together code {
+  user-select: text;
+}
+
+.together .panel-body {
+  gap: 12px;
+}
+.together .panel-action,
+.room-eula label,
+.room-eula {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.together .panel-action {
+  justify-content: center;
+  min-height: 36px;
+}
+.together svg {
+  flex: none;
+}
+.room-eula {
+  flex: 1;
+  flex-wrap: wrap;
+  font-size: 13px;
+  gap: 4px 12px;
+}
+.room-eula label {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.room-eula input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+}
+.room-link {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 12px;
+  padding: 2px 0;
+}
+.room-link:hover {
+  text-decoration: underline;
+}
+.together .room-primary:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 750;
+  box-shadow:
+    inset 0 2px 0 var(--accent-hi),
+    inset 0 -3px 0 var(--accent-lo);
+}
+.together .room-primary:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+.together .room-primary:disabled {
+  opacity: 0.55;
+}
+.room-player {
+  background: color-mix(in srgb, var(--accent) 6%, var(--slot));
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.room-player > div {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.room-player > div > strong {
+  font-size: 16px;
+}
+.room-choices {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.room-choices button {
+  min-height: 60px;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px solid var(--rim);
+  background: var(--slot);
+  color: var(--text);
+  font-weight: 650;
+}
+.room-choices button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, #101418);
+}
+.room-choices button:hover:not(:disabled) {
+  filter: brightness(1.18);
+}
+.room-choices button:disabled {
+  opacity: 0.5;
+}
+.room-fields {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.room-fields label {
+  font-weight: 700;
+}
+.room-ticket .room-link {
+  text-align: left;
+}
+.together .room-hint,
+.together .fold-body p {
+  font-size: 13px;
+}
+.together .fold-body ol {
+  margin: 0;
+  padding-left: 22px;
+  display: grid;
+  gap: 4px;
+}
+.room-dot {
+  width: 9px;
+  height: 9px;
+  display: inline-block;
+  flex: none;
+  background: #e9b766;
+  box-shadow: 0 0 0 3px #e9b76614;
+}
+.room-dot.connected {
+  background: #83de97;
+  box-shadow: 0 0 0 3px #83de9714;
+}
+.room-invitations,
+.room-ticket,
+.room-fields {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.room-ticket {
+  background: #ffffff06;
+  padding: 14px;
+  border: 1px solid var(--rim);
+}
+.room-fields label,
+.room-ticket label {
+  font-weight: 700;
+}
+.together .room-ticket input,
+.together .room-fields input {
+  font-family: Consolas, monospace;
+  font-size: 13px;
+}
+.room-link-stats {
+  font-variant-numeric: tabular-nums;
+}
+.room-invitations .panel-item {
+  padding: 8px 12px;
+}
+.together .room-revoke {
+  color: #ffb5ad;
+}
+.together .panel-note p {
+  margin-top: 5px;
+  font-size: 13px;
+}
+.together .together-log {
+  margin: 8px 0 0;
+}
+@media (max-width: 760px) {
+  .room-choices button {
+    flex-direction: column;
+    padding: 8px 4px;
+    gap: 5px;
+  }
+  .room-eula {
+    flex-basis: 100%;
+  }
+  .together-controls {
+    grid-template-columns: 1.75fr 1fr;
+  }
+  .together .panel-tabs {
+    flex-wrap: wrap;
+  }
+  .room-invitations .panel-item {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 520px) {
+  .together .panel-row > input.grow {
+    flex-basis: 100%;
+  }
+  .together-controls {
+    grid-template-columns: 1fr;
+  }
+  .together .panel-tabs button {
+    flex-basis: 100%;
+  }
+}

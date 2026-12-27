@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use chelauncher_core::{
@@ -13,11 +13,11 @@ use chelauncher_domain::{
     instance::{
         INSTANCE_MANIFEST_VERSION, InstalledMod, InstanceChangeSet, InstanceManifest,
         InstanceOrigin, InstanceOverrides, InstanceState, LoaderSpec, LoaderType, ModSource,
-        normalized_project_name,
     },
 };
 use chelauncher_platform::safe_path::checked_join;
 use chrono::Utc;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -25,12 +25,34 @@ use uuid::Uuid;
 use crate::{
     CurseForgeProvider,
     curseforge::ProjectSummary,
-    planner::{
-        PlannedMod, candidate_key, expand_dependencies_except, project_name_key, without_files,
-    },
-    sources::{ContentSource, ContentSources, FileTarget, fits},
+    planner::{PlannedMod, candidate_key, project_name_key},
+    sources::{ContentSource, ContentSources, FileTarget, fits, take_best},
 };
 use mod_metadata::{InstalledJar, JarMetadata, JarMetadataCache, NewJar, Unfit};
+
+// Leave room for another install while a big pack is downloading.
+const PARALLEL_MOD_DOWNLOADS: usize = 6;
+const TOTAL_MOD_DOWNLOADS: usize = 8;
+const PARALLEL_PACK_LOOKUPS: usize = 6;
+
+type ManifestLocks = std::sync::Mutex<HashMap<Uuid, Weak<tokio::sync::Mutex<()>>>>;
+
+/// One staged JAR. Existing files are moved aside only for tracked updates.
+struct ModWrite<'a> {
+    filename: &'a str,
+    previous: Option<PathBuf>,
+    enabled: bool,
+}
+
+impl<'a> ModWrite<'a> {
+    fn added(file: &'a ContentFile) -> Self {
+        Self {
+            filename: &file.filename,
+            previous: None,
+            enabled: true,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct CurseForgeInstaller {
@@ -40,9 +62,11 @@ pub struct CurseForgeInstaller {
     loaders: Arc<dyn LoaderRegistry>,
     instances_root: PathBuf,
     temp_root: PathBuf,
-    // Mods download in parallel; only manifest updates are serialized.
-    commit_lock: Arc<tokio::sync::Mutex<()>>,
+    download_slots: Arc<tokio::sync::Semaphore>,
+    // Only writers to the same instance need to wait for each other.
+    manifest_locks: Arc<ManifestLocks>,
     jar_metadata: JarMetadataCache,
+    mod_logos: inventory::LogoCache,
     name_lookups: Arc<std::sync::Mutex<NameLookups>>,
 }
 
@@ -72,6 +96,15 @@ impl std::fmt::Debug for CurseForgeInstaller {
 }
 
 impl CurseForgeInstaller {
+    /// Keep manifest locks, limits and caches shared with background content jobs.
+    #[must_use]
+    pub fn with_downloads(&self, downloads: Arc<dyn DownloadManager>) -> Self {
+        Self {
+            downloads,
+            ..self.clone()
+        }
+    }
+
     pub fn new(
         repository: Arc<dyn InstanceRepository>,
         downloads: Arc<dyn DownloadManager>,
@@ -87,10 +120,32 @@ impl CurseForgeInstaller {
             loaders,
             instances_root,
             temp_root,
-            commit_lock: Arc::new(tokio::sync::Mutex::new(())),
+            download_slots: Arc::new(tokio::sync::Semaphore::new(TOTAL_MOD_DOWNLOADS)),
+            manifest_locks: Arc::default(),
             jar_metadata: JarMetadataCache::default(),
+            mod_logos: inventory::LogoCache::default(),
             name_lookups: Arc::default(),
         }
+    }
+
+    async fn lock_manifest(&self, instance_id: Uuid) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self
+                .manifest_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Only guards and queued writers keep a lock alive. Prune unused
+            // entries here so the registry stays bounded by concurrent use.
+            locks.retain(|_, entry| entry.strong_count() > 0);
+            if let Some(lock) = locks.get(&instance_id).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                locks.insert(instance_id, Arc::downgrade(&lock));
+                lock
+            }
+        };
+        lock.lock_owned().await
     }
 
     fn name_lookups(&self) -> std::sync::MutexGuard<'_, NameLookups> {
@@ -109,21 +164,38 @@ impl CurseForgeInstaller {
         file_id: Option<&str>,
         cancellation: CancellationToken,
     ) -> Result<InstanceManifest> {
+        // A second click, a stale search page and a parallel dependency are all idempotent.
+        let current = self.managed_instance(instance_id).await?;
+        let key = format!("{provider}:{project_id}");
+        if current
+            .managed_mods
+            .iter()
+            .any(|item| item.project_key().as_ref() == Some(&key))
+        {
+            return Ok(current);
+        }
         // Names only sharpen duplicate detection here, so they get a short, bounded wait.
         self.backfill_names(sources, instance_id, Some(NAME_LOOKUP_WAIT), &cancellation)
             .await?;
-        self.install_mod_guarded(
-            sources,
-            instance_id,
-            ModRequest {
-                provider,
-                project_id,
-                file_id,
-                forbidden_projects: &[],
-            },
-            cancellation,
-        )
-        .await
+        let installed = self
+            .install_mod_guarded(
+                sources,
+                instance_id,
+                ModRequest {
+                    provider,
+                    project_id,
+                    file_id,
+                    forbidden_projects: &[],
+                },
+                cancellation,
+            )
+            .await;
+        match installed {
+            Err(DomainError::Conflict(reason)) if reason == ALREADY_INSTALLED => {
+                self.managed_instance(instance_id).await
+            }
+            result => result,
+        }
     }
 
     /// Packs installed before mod names were recorded get them from one batch lookup, so the same
@@ -206,7 +278,7 @@ impl CurseForgeInstaller {
                 .unknown
                 .extend(unnamed.iter().filter(|id| !projects.contains_key(id)));
         }
-        let _commit = self.commit_lock.lock().await;
+        let _commit = self.lock_manifest(instance_id).await;
         // Re-read the manifest: parallel installs may have committed meanwhile.
         let mut instance = self.managed_instance(instance_id).await?;
         let mut named = false;
@@ -252,10 +324,10 @@ impl CurseForgeInstaller {
         }
         ensure_not_installed(
             &instance,
-            &format!("{provider}:{project_id}"),
+            &format!("{provider}:{}", project.project_id),
             &project.name,
         )?;
-        let (mut root, project_name) = match file_id {
+        let (mut candidates, project_name) = match file_id {
             Some(file_id) => {
                 let file = source
                     .file(project_id, file_id, cancellation.clone())
@@ -265,10 +337,10 @@ impl CurseForgeInstaller {
                     &instance.minecraft_version,
                     instance.loader.loader_type,
                 )?;
-                (file, project.name.clone())
+                (vec![file], project.name.clone())
             }
             None => sources
-                .file_anywhere(&source, &project, target, &cancellation)
+                .candidates_anywhere(&source, &project, target, &cancellation)
                 .await?
                 .ok_or_else(|| {
                     DomainError::Incompatible(format!(
@@ -277,10 +349,14 @@ impl CurseForgeInstaller {
                     ))
                 })?,
         };
+        let Some(mut root) = take_best(&mut candidates, target) else {
+            return Err(DomainError::Incompatible(NO_BUILD.into()));
+        };
         // A file whose JAR the loader would refuse gives way to the next older one.
         let mut rejected = HashSet::new();
         let mut first_problem = None;
-        for _ in 0..CANDIDATE_ATTEMPTS {
+        for _ in 0..candidate_attempts(project_id) {
+            check_cancelled(&cancellation)?;
             let plan = PlannedMod {
                 file: root.clone(),
                 project_name: project_name.clone(),
@@ -320,11 +396,8 @@ impl CurseForgeInstaller {
                 if file_id.is_some() {
                     break;
                 }
-                let source = without_files(sources.get(&root.provider)?, &rejected);
-                let Some(older) = sources
-                    .best_file(&source, &root.project_id, target, &cancellation)
-                    .await?
-                else {
+                candidates.retain(|file| !rejected.contains(&candidate_key(file)));
+                let Some(older) = take_best(&mut candidates, target) else {
                     break;
                 };
                 root = older;
@@ -346,51 +419,56 @@ impl CurseForgeInstaller {
         let mut planned = vec![root];
         // The file may come from the other site, which has its own project key.
         ensure_not_installed(snapshot, &planned[0].key(), &planned[0].project_name)?;
-        expand_dependencies_except(
-            sources,
-            &mut planned,
-            &snapshot.managed_mods,
-            limits.target,
-            limits.rejected,
-            cancellation,
-        )
-        .await?;
-        reject_forbidden(&planned, limits.forbidden_projects)?;
         let root_key = planned[0].key();
-        reject_disabled_dependencies(snapshot, &planned)?;
-        let files = planned
-            .iter()
-            .map(|item| item.file.clone())
-            .collect::<Vec<_>>();
-        reject_incompatible(&files, &enabled_projects(snapshot))?;
         let stage = self.stage()?;
         let prepared_mods = stage.path().join("mods");
-        self.download_files(
-            &sources_for(sources, &files)?,
-            &files,
-            &prepared_mods,
-            cancellation.clone(),
-        )
-        .await?;
-        let staged = read_staged(&prepared_mods, &files, snapshot.loader.loader_type).await?;
+        let staged = self
+            .stage_plan(
+                &mut planned,
+                jar_dependencies::Stage {
+                    sources,
+                    snapshot,
+                    limits,
+                    directory: &prepared_mods,
+                    cancellation,
+                    updating: false,
+                },
+            )
+            .await?;
 
-        let _commit = self.commit_lock.lock().await;
+        let _commit = self.lock_manifest(snapshot.id).await;
         // Re-read the manifest: parallel installs may have committed meanwhile.
         let mut instance = self.managed_instance(snapshot.id).await?;
+        check_cancelled(cancellation)?;
+        if instance.minecraft_version != snapshot.minecraft_version
+            || instance.loader != snapshot.loader
+        {
+            return Err(DomainError::Conflict(
+                "Во время загрузки изменилась версия игры или загрузчика. Повторите установку."
+                    .into(),
+            ));
+        }
         ensure_not_installed(&instance, &root_key, &planned[0].project_name)?;
+        reject_disabled_dependencies(&instance, &planned)?;
         // A shared dependency installed by a parallel request is reused, not duplicated.
         let mut reused = BTreeMap::new();
-        planned.retain(
-            |item| match installed_record(&instance, &item.key(), &item.project_name) {
-                Some(record) => {
-                    reused.insert(item.key(), record.id);
-                    false
+        for item in &planned {
+            let key = item.key();
+            if let Some(record) = installed_record(&instance, &key, &item.project_name) {
+                if !record.enabled {
+                    return Err(DomainError::Conflict(format!(
+                        "Сначала включите «{}».",
+                        item.project_name
+                    )));
                 }
-                None => true,
-            },
-        );
+                reused.insert(key, record.id);
+            }
+        }
+        planned.retain(|item| !reused.contains_key(&item.key()));
         let installed = self.installed_jars(&instance).await?;
         reuse_installed(&mut planned, &staged, &instance, &installed, &mut reused)?;
+        // A manually supplied library may have disappeared while downloading.
+        jar_dependencies::check_current(&instance, &mut planned, &staged, &installed)?;
         // Dependencies were discovered after the mods needing them; record them first.
         planned.reverse();
         let files = planned
@@ -425,7 +503,8 @@ impl CurseForgeInstaller {
             .extend(records.iter().map(|item| item.id));
         instance.managed_mods.extend(records);
         instance.updated_at = Utc::now();
-        self.commit_mod_files(instance, &files, &prepared_mods, cancellation)
+        let writes = files.iter().map(ModWrite::added).collect::<Vec<_>>();
+        self.commit_mod_files(instance, &writes, &prepared_mods, cancellation)
             .await
             .map(Ok)
     }
@@ -445,7 +524,7 @@ impl CurseForgeInstaller {
     async fn commit_mod_files(
         &self,
         instance: InstanceManifest,
-        files: &[ContentFile],
+        writes: &[ModWrite<'_>],
         prepared_mods: &Path,
         cancellation: &CancellationToken,
     ) -> Result<InstanceManifest> {
@@ -453,12 +532,33 @@ impl CurseForgeInstaller {
             .join("minecraft/mods");
         tokio::fs::create_dir_all(&target).await.map_err(io_error)?;
         let mut committed = Vec::new();
+        let mut parked = Vec::new();
+        let backup = target.join(format!(".backup-{}", Uuid::new_v4()));
+        let mut created_backup = false;
         let result = async {
-            for file in files {
+            // Keep every previous version until the complete manifest is saved.
+            // Parking on this volume also handles installations on another drive.
+            for old in writes.iter().filter_map(|write| write.previous.as_ref()) {
                 check_cancelled(cancellation)?;
-                let destination = checked_join(&target, Path::new(&file.filename))?;
+                if !has_old_file(old).await? {
+                    continue;
+                }
+                if !created_backup {
+                    tokio::fs::create_dir(&backup).await.map_err(io_error)?;
+                    created_backup = true;
+                }
+                let saved = backup.join(old.file_name().ok_or_else(|| {
+                    DomainError::Internal("missing previous mod filename".into())
+                })?);
+                tokio::fs::rename(old, &saved).await.map_err(io_error)?;
+                parked.push((old, saved));
+            }
+            for write in writes {
+                check_cancelled(cancellation)?;
+                let filename = write.filename;
+                let destination = manage::file_path(&target, filename, write.enabled)?;
                 // create_new prevents overwriting a manual mod or colliding filename.
-                let mut source = tokio::fs::File::open(prepared_mods.join(&file.filename))
+                let mut source = tokio::fs::File::open(prepared_mods.join(filename))
                     .await
                     .map_err(io_error)?;
                 let mut output = tokio::fs::OpenOptions::new()
@@ -468,10 +568,7 @@ impl CurseForgeInstaller {
                     .await
                     .map_err(|error| {
                         if error.kind() == std::io::ErrorKind::AlreadyExists {
-                            DomainError::Conflict(format!(
-                                "Файл {} уже есть в сборке.",
-                                file.filename
-                            ))
+                            DomainError::Conflict(format!("Файл {filename} уже есть в сборке."))
                         } else {
                             io_error(error)
                         }
@@ -487,10 +584,41 @@ impl CurseForgeInstaller {
         }
         .await;
         if let Err(error) = result {
+            let mut failed = false;
             for path in committed {
-                tokio::fs::remove_file(path).await.map_err(io_error)?;
+                if let Err(reason) = tokio::fs::remove_file(&path).await
+                    && reason.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::error!(%reason, ?path, "failed to remove staged mod");
+                    failed = true;
+                }
+            }
+            for (original, saved) in parked {
+                if tokio::fs::try_exists(original).await.unwrap_or(true)
+                    || tokio::fs::rename(&saved, original).await.is_err()
+                {
+                    tracing::error!(?original, ?saved, "could not restore previous mod");
+                    failed = true;
+                }
+            }
+            if created_backup {
+                let _ = tokio::fs::remove_dir(&backup).await;
+            }
+            if failed {
+                return Err(DomainError::Io(format!(
+                    "{error}. Не удалось полностью отменить изменения. Проверьте папку {}.",
+                    target.display()
+                )));
             }
             return Err(error);
+        }
+        for (_, saved) in parked {
+            if let Err(error) = tokio::fs::remove_file(&saved).await {
+                tracing::warn!(%error, ?saved, "could not remove previous mod backup");
+            }
+        }
+        if created_backup {
+            let _ = tokio::fs::remove_dir(&backup).await;
         }
         Ok(instance)
     }
@@ -671,17 +799,23 @@ impl CurseForgeInstaller {
         destination: &Path,
         cancellation: CancellationToken,
     ) -> Result<()> {
-        let mut names = HashSet::new();
+        // Validate the entire batch before starting any writes. The staging
+        // directory is private, but may already contain the pack's overrides.
+        check_cancelled(&cancellation)?;
+        let has_overrides = tokio::fs::try_exists(destination).await.map_err(io_error)?;
+        let mut names = HashSet::with_capacity(files.len());
+        let mut requests = Vec::with_capacity(files.len());
         for file in files {
+            check_cancelled(&cancellation)?;
             validate_mod_filename(&file.filename)?;
-            if !names.insert(file.filename.to_ascii_lowercase()) {
+            if !names.insert(file.filename.to_lowercase()) {
                 return Err(DomainError::Conflict(format!(
                     "Несколько модов используют имя {}.",
                     file.filename
                 )));
             }
             let target = checked_join(destination, Path::new(&file.filename))?;
-            if tokio::fs::try_exists(&target).await.map_err(io_error)? {
+            if has_overrides && tokio::fs::try_exists(&target).await.map_err(io_error)? {
                 return Err(DomainError::Conflict(format!(
                     "Файл {} уже включён в overrides сборки.",
                     file.filename
@@ -691,14 +825,65 @@ impl CurseForgeInstaller {
                 .iter()
                 .find(|source| source.id() == file.provider)
                 .ok_or_else(|| DomainError::Internal(format!("no source for {}", file.provider)))?;
-            self.downloads
-                .download(
-                    &source.download_request(file, target)?,
-                    cancellation.clone(),
-                )
-                .await?;
+            requests.push(source.download_request(file, target)?);
         }
-        Ok(())
+        let batch = cancellation.child_token();
+        let mut queued = requests.into_iter();
+        let mut active = stream::FuturesUnordered::new();
+        let mut failure = None;
+        loop {
+            while active.len() < PARALLEL_MOD_DOWNLOADS && !batch.is_cancelled() {
+                let Some(request) = queued.next() else { break };
+                let token = batch.clone();
+                active.push(async move {
+                    let _slot = tokio::select! {
+                        () = token.cancelled() => return check_cancelled(&token),
+                        slot = self.download_slots.acquire() => {
+                            slot.map_err(|error| DomainError::Internal(error.to_string()))?
+                        }
+                    };
+                    check_cancelled(&token)?;
+                    self.downloads.download(&request, token).await.map(|_| ())
+                });
+            }
+            let Some(result) = active.next().await else {
+                break;
+            };
+            if let Err(error) = result
+                && failure.is_none()
+            {
+                // Let active writers flush and close their handles before the
+                // caller removes the stage. Do not cancel unrelated installs.
+                failure = Some(error);
+                batch.cancel();
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        check_cancelled(&cancellation)
+    }
+}
+
+/// Some releases of Sodium Extra require an exact Sodium build in the JAR.
+fn candidate_attempts(project_id: &str) -> usize {
+    if project_id == "sodium-extra" {
+        8
+    } else {
+        CANDIDATE_ATTEMPTS
+    }
+}
+
+/// Only regular files can be parked during an update. A missing file can be restored.
+async fn has_old_file(path: &Path) -> Result<bool> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(DomainError::Conflict(format!(
+            "Не удалось обновить мод. Путь {} занят.",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(error)),
     }
 }
 
@@ -753,10 +938,17 @@ pub(crate) struct ModRequest<'a> {
 
 /// Stops a plan that would bring in a project the caller excluded, such as a second render core.
 fn reject_forbidden(planned: &[PlannedMod], forbidden_projects: &[&str]) -> Result<()> {
+    if forbidden_projects.is_empty() {
+        return Ok(());
+    }
     let blocked = planned.iter().find(|item| {
-        forbidden_projects.iter().any(|name| {
-            normalized_project_name(name) == normalized_project_name(&item.project_name)
-        })
+        let name_key = project_name_key(&item.project_name);
+        (item.file.provider == "modrinth"
+            && boost::project_engine(&item.file.project_id)
+                .is_some_and(|engine| forbidden_projects.contains(&engine)))
+            || forbidden_projects
+                .iter()
+                .any(|name| project_name_key(name) == name_key)
     });
     match blocked {
         Some(item) => Err(DomainError::Conflict(format!(
@@ -906,6 +1098,23 @@ fn reuse_installed(
 
 /// A switched-off dependency would leave the new mod without what it needs.
 fn reject_disabled_dependencies(instance: &InstanceManifest, planned: &[PlannedMod]) -> Result<()> {
+    // A dependency reused during planning may have been removed while files
+    // were downloading. Never commit a mod with a silently missing link.
+    let available = instance
+        .managed_mods
+        .iter()
+        .filter_map(InstalledMod::project_key)
+        .chain(planned.iter().map(PlannedMod::key))
+        .collect::<HashSet<_>>();
+    if planned
+        .iter()
+        .flat_map(|item| &item.requires)
+        .any(|key| !available.contains(key))
+    {
+        return Err(DomainError::Conflict(
+            "Во время загрузки удалён необходимый мод. Повторите установку.".into(),
+        ));
+    }
     let disabled = instance
         .managed_mods
         .iter()
@@ -951,10 +1160,12 @@ fn planned_records(
         .iter()
         .map(|item| {
             let mut record = file_record(&item.file, ids[&item.key()])?;
+            let mut linked = HashSet::new();
             record.required_dependencies = item
                 .requires
                 .iter()
                 .filter_map(|key| ids.get(key).copied())
+                .filter(|id| linked.insert(*id))
                 .collect();
             record.project_name = Some(item.project_name.clone());
             record.manually_installed = item.key() == manual_key;
@@ -1106,46 +1317,58 @@ async fn pack_files(
     Vec<PackAsset>,
     HashMap<u64, ProjectSummary>,
 )> {
-    let mut files = Vec::new();
-    for reference in &manifest.files {
-        if reference.required {
-            files.push(
-                provider
-                    .file(
-                        &reference.project_id.to_string(),
-                        &reference.file_id.to_string(),
-                        cancellation.clone(),
-                    )
-                    .await?,
-            );
-        }
-    }
-    // Manifests list resource packs, shaders and maps beside mods; only the project says which.
-    let project_ids = manifest
+    check_cancelled(cancellation)?;
+    let required = manifest
         .files
         .iter()
         .filter(|reference| reference.required)
-        .map(|reference| reference.project_id)
+        .map(|reference| (reference.project_id, reference.file_id))
+        .collect::<Vec<_>>();
+    // Manifests list resource packs, shaders and maps beside mods; only the project says which.
+    let project_ids = required
+        .iter()
+        .map(|&(project, _)| project)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let projects = match provider
-        .project_summaries(
-            &project_ids,
-            crate::curseforge::BATCH_ATTEMPTS,
-            cancellation,
-        )
-        .await
-    {
-        Ok(projects) => projects,
-        Err(error) if cancellation.is_cancelled() => return Err(error),
-        // Classes only set packs, shaders and maps apart: without them the JARs are taken for
-        // mods, as before classes were checked, and their names come later from the backfill.
-        Err(error) => {
-            tracing::warn!(%error, "could not look up modpack projects; taking JARs for mods");
-            HashMap::new()
+    let lookups = stream::iter(required.into_iter().enumerate())
+        .map(|(index, (project, file))| async move {
+            check_cancelled(cancellation)?;
+            provider
+                .file(
+                    &project.to_string(),
+                    &file.to_string(),
+                    cancellation.clone(),
+                )
+                .await
+                .map(|file| (index, file))
+        })
+        .buffer_unordered(PARALLEL_PACK_LOOKUPS)
+        .try_collect::<Vec<_>>();
+    let summaries = async {
+        match provider
+            .project_summaries(
+                &project_ids,
+                crate::curseforge::BATCH_ATTEMPTS,
+                cancellation,
+            )
+            .await
+        {
+            Ok(projects) => Ok(projects),
+            Err(error) if cancellation.is_cancelled() => Err(error),
+            // Without classes, JARs are taken for mods and names can be backfilled later.
+            Err(error) => {
+                tracing::warn!(%error, "could not look up modpack projects; taking JARs for mods");
+                Ok(HashMap::new())
+            }
         }
     };
+    let (mut indexed, projects) = tokio::try_join!(lookups, summaries)?;
+    check_cancelled(cancellation)?;
+    // Completion order varies. Keep the pack author's order for installation
+    // and for resolving duplicate world names.
+    indexed.sort_unstable_by_key(|(index, _)| *index);
+    let files = indexed.into_iter().map(|(_, file)| file).collect();
     let (mods, assets) = sort_pack_files(files, &projects)?;
     Ok((mods, assets, projects))
 }
@@ -1340,13 +1563,37 @@ use assets::PackAsset;
 pub use boost::{
     BOOST_EXTRAS, BOOST_MODS, BoostMod, BoostOptions, BoostReport, RenderEngine, render_engines,
 };
+#[path = "inventory.rs"]
+mod inventory;
+#[path = "jar_dependencies.rs"]
+mod jar_dependencies;
+pub use inventory::ModPreview;
 #[path = "manage.rs"]
 mod manage;
-pub use manage::ModUpdateReport;
+pub use manage::{ModUpdateReport, UpdateChoice, UpdatePreview};
+#[path = "local_jars.rs"]
+mod local_jars;
+#[path = "mrpack.rs"]
+mod mrpack;
+pub use mrpack::ExportReport;
 #[path = "menu_mod.rs"]
 mod menu_mod;
 #[path = "mod_metadata.rs"]
 mod mod_metadata;
+fn regular(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    !meta.is_symlink()
+}
+
+#[path = "server_mods.rs"]
+mod server_mods;
+pub use server_mods::{ServerMod, ServerPlan, server_plan};
 #[path = "mod_versions.rs"]
 mod mod_versions;
 #[path = "skin_mod.rs"]

@@ -15,6 +15,8 @@ pub struct LaunchPlan {
     pub environment: BTreeMap<String, String>,
     pub working_directory: PathBuf,
     pub redacted_argument_indexes: Vec<usize>,
+    #[serde(default)]
+    pub vanilla: VanillaFeatures,
 }
 
 impl LaunchPlan {
@@ -53,9 +55,60 @@ impl LaunchPlan {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FrameMeasurement {
+    #[default]
+    Disabled,
+    Unavailable,
+    Active,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VanillaFeatures {
+    pub mode: Option<crate::settings::VanillaMode>,
+    #[serde(default)]
+    pub measurement: FrameMeasurement,
+    pub render_agent: bool,
+    pub lwjgl_fix: bool,
+}
+
+impl VanillaFeatures {
+    pub fn measure_frames(self) -> bool {
+        self.measurement == FrameMeasurement::Active
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameStats {
+    pub frame_count: u64,
+    pub duration_ms: u64,
+    pub average_fps: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub over50_ms: u64,
+    pub over100_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ModDiagnosis {
+    pub mod_id: String,
+    pub related_id: Option<String>,
+    pub recommendation: String,
+    pub evidence: String,
+    pub can_disable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProcessExit {
+    #[serde(default)]
+    pub vanilla: VanillaFeatures,
+    #[serde(default)]
+    pub frame_stats: Option<FrameStats>,
     pub code: Option<i32>,
     pub success: bool,
     /// Log or crash report that explains a failed run.
@@ -65,6 +118,8 @@ pub struct ProcessExit {
     #[serde(default)]
     pub crash_hint: Option<String>,
     #[serde(default)]
+    pub diagnosis: Option<ModDiagnosis>,
+    #[serde(default)]
     pub log_tail: Vec<String>,
 }
 
@@ -73,8 +128,11 @@ impl ProcessExit {
         Self {
             code,
             success,
+            vanilla: VanillaFeatures::default(),
+            frame_stats: None,
             log_file: None,
             crash_hint: None,
+            diagnosis: None,
             log_tail: Vec::new(),
         }
     }

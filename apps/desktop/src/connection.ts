@@ -9,9 +9,13 @@ const onlineRecheckMs = 60_000;
  * Online unless Windows reports no network or none of the download services answers,
  * which also catches a router that is up while the internet behind it is not.
  */
+export function checkingStartup() {
+  return "__CHELAUNCHER_CHECK__" in window;
+}
 export function useOnline() {
-  const [online, setOnline] = useState(() => navigator.onLine);
+  const [online, setOnline] = useState(() => !checkingStartup() && navigator.onLine);
   useEffect(() => {
+    if (checkingStartup()) return;
     let active = true;
     let timer = 0;
     let latest = 0;

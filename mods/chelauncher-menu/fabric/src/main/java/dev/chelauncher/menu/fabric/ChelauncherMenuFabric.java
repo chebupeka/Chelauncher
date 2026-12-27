@@ -17,6 +17,16 @@ public final class ChelauncherMenuFabric implements ClientModInitializer {
             }
 
             @Override
+            public String loader() {
+                return isModLoaded("quilt_loader") ? "Quilt" : "Fabric";
+            }
+
+            @Override
+            public int modCount() {
+                return FabricLoader.getInstance().getAllMods().size();
+            }
+
+            @Override
             public Path configDirectory() {
                 return FabricLoader.getInstance().getConfigDir();
             }

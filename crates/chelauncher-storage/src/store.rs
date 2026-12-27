@@ -9,7 +9,7 @@ use chelauncher_domain::{
     DomainError, Result,
     instance::InstanceManifest,
     profile::Profile,
-    settings::{GameWindow, GlobalSettings, JavaPreference},
+    settings::{GameWindow, GlobalSettings, JavaPreference, VanillaMode},
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
@@ -352,6 +352,8 @@ impl SettingsRepository for SqliteStore {
                     instances_directory,
                     memory_mib: 4096,
                     memory_auto: true,
+                    vanilla_mode: VanillaMode::default(),
+                    measure_vanilla: false,
                     java: JavaPreference::Auto,
                     concurrent_downloads: 4,
                     check_updates_on_startup: true,

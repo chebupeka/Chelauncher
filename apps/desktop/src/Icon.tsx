@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-export type IconName = "home" | "grid" | "settings" | "play" | "plus" | "download" | "search" | "more" | "chevron" | "cube" | "layers" | "list" | "close" | "minimize" | "maximize" | "check" | "user" | "puzzle" | "monitor" | "palette" | "arrow" | "sparkles" | "folder" | "wrench" | "bolt" | "clock" | "trash" | "copy" | "clipboard" | "scissors" | "select" | "offline";
+export type IconName = "home" | "grid" | "settings" | "play" | "plus" | "download" | "search" | "more" | "chevron" | "cube" | "layers" | "list" | "close" | "minimize" | "maximize" | "check" | "user" | "puzzle" | "monitor" | "palette" | "arrow" | "sparkles" | "folder" | "wrench" | "bolt" | "clock" | "trash" | "copy" | "clipboard" | "scissors" | "select" | "offline" | "globe" | "lan";
 
 const paths: Record<IconName, ReactNode> = {
   home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>,
@@ -29,6 +29,8 @@ const paths: Record<IconName, ReactNode> = {
   clipboard: <><path d="M9 4H6a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3"/><rect x="9" y="2" width="6" height="4" rx="1"/></>,
   scissors: <><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 7.5 20 19M8.5 16.5 20 5"/></>,
   select: <path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M10 4h4M10 20h4M4 10v4M20 10v4"/>,
+  globe: <><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></>,
+  lan: <><rect x="8" y="2" width="8" height="6" rx="1"/><path d="M12 8v5M5 16v-3h14v3"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/></>,
   offline: <><path d="M2 8.8a15 15 0 0 1 20 0M5.2 12.3a10.5 10.5 0 0 1 13.6 0M8.6 15.8a5.5 5.5 0 0 1 6.8 0M3 3l18 18"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></>,
 };
 

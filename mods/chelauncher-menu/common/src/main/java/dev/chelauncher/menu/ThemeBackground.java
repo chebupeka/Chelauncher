@@ -1,97 +1,153 @@
 package dev.chelauncher.menu;
 
-import java.util.Random;
+import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
-import dev.chelauncher.menu.Theme.Motes;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.logging.LogUtils;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.util.Mth;
+import org.slf4j.Logger;
 
-/** Draws a theme's sky, scene and motes where the vanilla panorama would be. */
+/** One in-flight decode, and at most two scenes on the GPU during a dissolve. */
 public final class ThemeBackground {
-    private static final int MOTE_COUNT = 40;
-    private static final long START = Util.getMillis();
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final int FADE_MS = 720;
+    private final StageSurface surface = new StageSurface();
 
-    private static final float[] x = new float[MOTE_COUNT];
-    private static final float[] y = new float[MOTE_COUNT];
-    private static final float[] speed = new float[MOTE_COUNT];
-    private static final float[] phase = new float[MOTE_COUNT];
-    private static String motesTheme = "";
-    private static int motesWidth;
-    private static int motesHeight;
-    private static long lastFrame;
+    private Scene current;
+    private Scene previous;
+    private CompletableFuture<Scene> loading;
+    private Theme failed;
+    private long opened;
+    private long swapped;
+    private float blend;
 
-    private ThemeBackground() {}
-
-    public static void render(GuiGraphics graphics, Theme theme, int width, int height, float alpha) {
-        long now = Util.getMillis();
-        Canvas canvas = new Canvas(graphics, width, height, (now - START) / 1000f, alpha);
-        canvas.fill(0, 0, width, height, theme.palette().sky());
-        theme.scenery().draw(canvas);
-        drawMotes(canvas, theme, now);
+    public void prepare(Theme wanted) {
+        if (loading == null && wanted != failed && (current == null || current.theme() != wanted)
+                && (previous == null || previous.theme() != wanted)) {
+            loading = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return Scene.load(wanted);
+                } catch (IOException error) {
+                    throw new CompletionException(error);
+                }
+            }, Util.backgroundExecutor());
+        }
     }
 
-    private static void drawMotes(Canvas canvas, Theme theme, long now) {
-        int width = canvas.width();
-        int height = canvas.height();
-        if (!motesTheme.equals(theme.id()) || motesWidth != width || motesHeight != height) {
-            scatter(theme.id(), width, height);
-            lastFrame = now;
+    private void update(Theme wanted, long now) {
+        if (previous != null && now - swapped >= FADE_MS) {
+            previous.close();
+            previous = null;
         }
-        float seconds = Math.min((now - lastFrame) / 1000f, 0.1f);
-        lastFrame = now;
-        Motes motes = theme.motes();
-        for (int index = 0; index < MOTE_COUNT; index++) {
-            phase[index] += seconds * 1.8f;
-            float opacity = motes.opacity();
-            switch (motes.drift()) {
-                case FALL -> {
-                    y[index] += speed[index] * seconds;
-                    x[index] += Mth.sin(phase[index]) * 12 * seconds;
+        // A quick click back can reverse a dissolve in place. Smoothstep is symmetric.
+        if (previous != null && previous.theme() == wanted) {
+            Scene old = current;
+            current = previous;
+            previous = old;
+            swapped = now - (FADE_MS - Math.max(0, now - swapped));
+        }
+        if (loading != null && loading.isDone() && previous == null) {
+            Scene ready = null;
+            try {
+                ready = loading.join();
+                if (ready.theme() != wanted) {
+                    ready.close();
+                } else {
+                    // Keep the current landscape alive while warming up the next one.
+                    if (!ready.upload(current != null)) return;
+                    previous = current;
+                    current = ready;
+                    swapped = now;
+                    failed = null;
                 }
-                case RISE -> {
-                    y[index] -= speed[index] * seconds;
-                    x[index] += Mth.sin(phase[index]) * 6 * seconds;
+            } catch (RuntimeException error) {
+                if (ready != null) {
+                    ready.close();
                 }
-                case WIND -> {
-                    x[index] += speed[index] * 2 * seconds;
-                    y[index] += Mth.sin(phase[index]) * 4 * seconds;
-                }
-                case FLOAT -> {
-                    x[index] += Mth.sin(phase[index]) * 8 * seconds;
-                    y[index] += Mth.cos(phase[index] * 0.7f) * 8 * seconds;
-                }
-                case TWINKLE -> opacity *= 0.5f + 0.5f * Mth.sin(phase[index] * 2);
-                case FIREFLY -> {
-                    x[index] += Mth.sin(phase[index]) * 8 * seconds;
-                    y[index] += Mth.cos(phase[index] * 0.7f) * 8 * seconds;
-                    opacity *= 0.5f + 0.5f * Mth.sin(phase[index] * 1.5f);
-                }
+                if (MenuTour.ENABLED) throw error;
+                failed = wanted;
+                LOGGER.warn("Could not display menu theme {}", wanted.id(), error);
             }
-            x[index] = wrap(x[index], width);
-            y[index] = wrap(y[index], height);
-            int rgb = motes.colors()[index % motes.colors().length];
-            canvas.fill(x[index], y[index], x[index] + motes.width(), y[index] + motes.height(), rgb, opacity);
+            loading = null;
         }
+        prepare(wanted);
     }
 
-    private static void scatter(String themeId, int width, int height) {
-        Random random = new Random(themeId.hashCode());
-        for (int index = 0; index < MOTE_COUNT; index++) {
-            x[index] = random.nextFloat() * width;
-            y[index] = random.nextFloat() * height;
-            speed[index] = 8 + random.nextFloat() * 14;
-            phase[index] = random.nextFloat() * Mth.TWO_PI;
-        }
-        motesTheme = themeId;
-        motesWidth = width;
-        motesHeight = height;
+    boolean loaded() {
+        return current != null && current.theme() == ChelauncherMenu.theme() && loading == null;
     }
 
-    private static float wrap(float value, int size) {
-        if (value > size + 4) {
-            return -4;
+    boolean settled() {
+        return loaded() && previous == null;
+    }
+
+    public boolean render(GuiGraphics graphics, Theme theme, int width, int height, float alpha) {
+        long now = MenuTour.now();
+        if (opened == 0) {
+            opened = now;
         }
-        return value < -4 ? size + 4 : value;
+        update(theme, now);
+        if (current == null) {
+            return false;
+        }
+        float seconds = MenuTour.seconds(now - opened);
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        float amount = 1;
+        if (previous != null) {
+            previous.draw(graphics, surface, width, height, alpha, seconds);
+            float progress = Mth.clamp((now - swapped) / (float) FADE_MS, 0, 1);
+            amount = progress * progress * (3 - 2 * progress);
+        }
+        blend = amount;
+        current.draw(graphics, surface, width, height, alpha * amount, seconds);
+        graphics.setColor(1, 1, 1, 1);
+        // Gentle contrast just behind the shared footer.
+        graphics.fillGradient(0, height - Math.max(35, height / 6), width, height, 0x00050815, 0xCD050815);
+        return true;
+    }
+
+    private Scene heading() {
+        return previous != null && blend < .5f ? previous : current;
+    }
+
+    private float headingOpacity(float rate) {
+        if (previous == null) return 1;
+        float t = Math.min(1, Math.abs(blend * 2 - 1) * rate);
+        return t * t * (3 - 2 * t);
+    }
+
+    /** The wordmarks have different silhouettes. Only one should ever be legible. */
+    public boolean drawTitle(GuiGraphics graphics, int width, int height, float alpha) {
+        Scene visible = heading();
+        return visible != null && visible.drawTitle(graphics, width, height, alpha * headingOpacity(1.35f));
+    }
+
+    /** The short caption starts fading just before the title and returns a little later. */
+    public void drawSplash(GuiGraphics graphics, Theme selected, int width, int height, int color) {
+        Theme visible = current != null ? heading().theme() : selected;
+        MenuLayout.splash(graphics, visible, width, height, (color >>> 24) / 255f * headingOpacity(1));
+    }
+
+    public void clear() {
+        opened = 0;
+        surface.close();
+        if (loading != null) {
+            loading.thenAccept(Scene::close);
+            loading = null;
+        }
+        if (previous != null) {
+            previous.close();
+            previous = null;
+        }
+        if (current != null) {
+            current.close();
+            current = null;
+        }
+        failed = null;
     }
 }

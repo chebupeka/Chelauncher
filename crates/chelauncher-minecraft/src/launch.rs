@@ -170,8 +170,21 @@ impl VanillaLaunchPlanner {
                 format!("-Dminecraft.launcher.version={}", self.launcher_version),
             ]);
         }
-        arguments.push("-Xms512M".into());
-        arguments.push(format!("-Xmx{memory_mib}M"));
+        let specified = |short: &str, long: &str| {
+            arguments
+                .iter()
+                .chain(&loader.jvm_args)
+                .chain(&instance.overrides.extra_jvm_args)
+                .any(|value| value.starts_with(short) || value.starts_with(long))
+        };
+        let initial = specified("-Xms", "-XX:InitialHeapSize=");
+        let maximum = specified("-Xmx", "-XX:MaxHeapSize=");
+        if !initial && !maximum {
+            arguments.push("-Xms512M".into());
+        }
+        if !maximum {
+            arguments.push(format!("-Xmx{memory_mib}M"));
+        }
         if let (Some(logging), Some(path)) = (&metadata.logging, &installation.logging_config) {
             arguments.push(
                 logging
@@ -194,6 +207,8 @@ impl LaunchPlanner for VanillaLaunchPlanner {
             session,
             java,
             memory_mib,
+            vanilla_mode: _,
+            measure_vanilla: _,
             installation,
             loader,
             game_directory,
@@ -221,7 +236,7 @@ impl LaunchPlanner for VanillaLaunchPlanner {
         let variables =
             self.launch_variables(session, installation, &metadata, game_directory, &classpath)?;
         let resolved = resolve_arguments(&metadata, &variables, &Self::rule_context())?;
-        let jvm_args = self.build_jvm_args(
+        let mut jvm_args = self.build_jvm_args(
             &metadata,
             installation,
             instance,
@@ -230,6 +245,8 @@ impl LaunchPlanner for VanillaLaunchPlanner {
             loader,
         )?;
 
+        let vanilla =
+            crate::optimizer::configure(&request, &metadata, &classpath, &mut jvm_args).await;
         let redacted_argument_indexes = access_token_indexes(&resolved.game);
         let mut game_args = resolved.game;
         game_args.extend(loader.game_args.clone());
@@ -246,6 +263,7 @@ impl LaunchPlanner for VanillaLaunchPlanner {
             environment: BTreeMap::new(),
             working_directory: game_directory.to_path_buf(),
             redacted_argument_indexes,
+            vanilla,
         };
         plan.validate()?;
         Ok(plan)

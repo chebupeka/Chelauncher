@@ -32,9 +32,19 @@ pub fn validate(png: &[u8]) -> Result<()> {
     let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
     let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
     let width_ok = matches!(width, 64 | 128 | 256 | 512 | 1024);
-    if !width_ok || !(height == width || height * 2 == width) {
+    if !width_ok || !(height == width || height == width / 2) {
         return Err(invalid("скин должен быть 64×64 или 64×32 пикселя"));
     }
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|_| invalid("PNG повреждён или слишком сложный"))?;
     Ok(())
 }
 
@@ -164,12 +174,11 @@ mod tests {
     use super::*;
 
     fn png(width: u32, height: u32) -> Vec<u8> {
-        let mut bytes = PNG_SIGNATURE.to_vec();
-        bytes.extend([0, 0, 0, 13]);
-        bytes.extend(b"IHDR");
-        bytes.extend(width.to_be_bytes());
-        bytes.extend(height.to_be_bytes());
-        bytes
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(width, height)
+            .write_to(&mut data, image::ImageFormat::Png)
+            .unwrap();
+        data.into_inner()
     }
 
     #[test]
@@ -178,6 +187,10 @@ mod tests {
         assert!(validate(&png(64, 32)).is_ok());
         assert!(validate(&png(128, 128)).is_ok());
         assert!(validate(&png(100, 100)).is_err());
+        let mut malformed = png(64, 64);
+        assert!(validate(&malformed[..24]).is_err());
+        malformed[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(validate(&malformed).is_err());
         assert!(validate(&png(64, 48)).is_err());
         assert!(validate(b"GIF89a not a png at all!").is_err());
     }

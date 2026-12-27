@@ -11,6 +11,8 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: '1.94.1'
     steps:
       - uses: actions/checkout@v7
 
@@ -25,6 +27,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: clippy,rustfmt
 
       - name: Install frontend dependencies
@@ -41,4 +44,7 @@ jobs:
 
       - name: Build frontend
         run: pnpm build
+
+      - name: Test frontend
+        run: pnpm --dir apps/desktop run test
 

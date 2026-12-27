@@ -24,6 +24,20 @@ public final class ChelauncherMenuForge {
             }
 
             @Override
+            public String loader() {
+                // In 1.20.1 both forks use the "forge" id. Their metadata has the correct name.
+                if (isModLoaded("neoforge")) return "NeoForge";
+                return ModList.get().getModContainerById("forge")
+                    .map(container -> container.getModInfo().getDisplayName())
+                    .orElse("Forge");
+            }
+
+            @Override
+            public int modCount() {
+                return ModList.get().size();
+            }
+
+            @Override
             public Path configDirectory() {
                 return FMLPaths.CONFIGDIR.get();
             }

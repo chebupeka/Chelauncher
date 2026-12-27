@@ -6,5 +6,9 @@ import java.nio.file.Path;
 public interface Platform {
     boolean isModLoaded(String id);
 
+    String loader();
+
+    int modCount();
+
     Path configDirectory();
 }

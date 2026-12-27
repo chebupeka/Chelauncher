@@ -1,70 +1,124 @@
 package dev.chelauncher.menu;
 
-import dev.chelauncher.menu.Theme.Palette;
-import dev.chelauncher.menu.Theme.Shape;
+import java.io.IOException;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 
-/** A main menu button drawn in the theme's colours and frame instead of the stone texture. */
-public final class ThemedButton {
-    private ThemedButton() {}
+/** Only the existing controls of the title screen opt in. Their callbacks and narration stay intact. */
+public interface ThemedButton {
+    int KEY = 1;
+    int LANGUAGE = 2;
+    int ACCESSIBILITY = 3;
+    int CREDITS = 4;
+    Skin SKIN = new Skin();
 
-    public static void draw(GuiGraphics graphics, AbstractButton button, Theme theme, float alpha) {
-        boolean hot = button.active && button.isHoveredOrFocused();
-        frame(graphics, button.getX(), button.getY(), button.getWidth(), button.getHeight(), theme, hot, button.active, alpha);
-        Palette palette = theme.palette();
-        int text = button.active ? palette.text() : mix(palette.text(), palette.button(), 0.5f);
-        button.renderString(graphics, Minecraft.getInstance().font, withAlpha(text, alpha));
+    void chelauncher$style(int role, int height, float scale);
+
+    boolean chelauncher$render(GuiGraphics graphics);
+
+    static float snap(float scale) {
+        double grid = Minecraft.getInstance().getWindow().getGuiScale();
+        return grid < 1 ? scale : (float) Math.max(1 / grid, Math.round(scale * grid) / grid);
     }
 
-    /** The button's body and frame; the theme picker draws its tiles with it too. */
-    public static void frame(GuiGraphics graphics, int x, int y, int width, int height, Theme theme, boolean hot, boolean active, float alpha) {
-        Palette palette = theme.palette();
-        int body = active ? palette.button() : mix(palette.button(), 0x000000, 0.35f);
-        int border = palette.border();
-        if (hot) {
-            body = mix(body, 0xFFFFFF, 0.18f);
-            border = mix(border, 0xFFFFFF, 0.25f);
+    static void label(GuiGraphics graphics, Component text, float cx, float cy, float scale,
+                      int maxWidth, int color, float alpha) {
+        text(graphics, text, cx, cy, scale, maxWidth, color, alpha, true);
+    }
+
+    static void text(GuiGraphics graphics, Component text, float cx, float cy, float scale,
+                     int maxWidth, int color, float alpha, boolean outline) {
+        if (alpha < .02f) return;
+        Font font = Minecraft.getInstance().font;
+        int length = font.width(text);
+        if (length == 0) return;
+        float size = Math.min(outline ? scale : snap(scale), maxWidth / (float) length);
+        int opacity = Mth.ceil(alpha * 255) << 24;
+        graphics.pose().pushPose();
+        graphics.pose().translate(cx, cy, 0);
+        graphics.pose().scale(size, size, 1);
+        if (outline) {
+            font.drawInBatch8xOutline(text.getVisualOrderText(), -length * .5f, -4,
+                opacity | color, opacity | 0x100F19, graphics.pose().last().pose(),
+                graphics.bufferSource(), LightTexture.FULL_BRIGHT);
+        } else {
+            graphics.drawString(font, text, -length / 2, -4, opacity | color, true);
         }
-        int shade = mix(body, 0x000000, 0.22f);
-        switch (theme.shape()) {
-            case SQUARE -> {
-                graphics.fill(x, y, x + width, y + height, withAlpha(border, alpha));
-                graphics.fill(x + 1, y + 1, x + width - 1, y + height - 1, withAlpha(body, alpha));
-                graphics.fill(x + 1, y + height - 2, x + width - 1, y + height - 1, withAlpha(shade, alpha));
-            }
-            case DOUBLE -> {
-                graphics.fill(x, y, x + width, y + height, withAlpha(border, alpha));
-                graphics.fill(x + 1, y + 1, x + width - 1, y + height - 1, withAlpha(body, alpha));
-                graphics.fill(x + 2, y + 2, x + width - 2, y + height - 2, withAlpha(border, alpha));
-                graphics.fill(x + 3, y + 3, x + width - 3, y + height - 3, withAlpha(body, alpha));
-            }
-            case CUT -> {
-                cut(graphics, x, y, width, height, 4, withAlpha(border, alpha));
-                cut(graphics, x + 1, y + 1, width - 2, height - 2, 3, withAlpha(body, alpha));
+        graphics.pose().popPose();
+    }
+
+    /** Three Blender renders in one texture. The bevel never stretches at the corners. */
+    final class Skin {
+        private ResourceLocation location;
+
+        public void load() {
+            if (location != null) return;
+            TextureManager manager = Minecraft.getInstance().getTextureManager();
+            try {
+                DynamicTexture texture = new DynamicTexture(ModResources.image("motion/controls"));
+                texture.setFilter(true, false);
+                location = manager.register("chelauncher_controls", texture);
+            } catch (IOException error) {
+                LogUtils.getLogger().warn("Could not load the menu keys", error);
             }
         }
-    }
 
-    /** A rectangle with its top-left and bottom-right corners cut off diagonally. */
-    private static void cut(GuiGraphics graphics, int x, int y, int width, int height, int corner, int color) {
-        for (int row = 0; row < height; row++) {
-            int left = Math.max(0, corner - row);
-            int right = Math.max(0, row - (height - 1 - corner));
-            graphics.fill(x + left, y + row, x + width - right, y + row + 1, color);
+        public void release() {
+            if (location != null) {
+                Minecraft.getInstance().getTextureManager().release(location);
+                location = null;
+            }
         }
-    }
 
-    static int withAlpha(int rgb, float alpha) {
-        return Mth.ceil(Mth.clamp(alpha, 0, 1) * 255) << 24 | rgb & 0xFFFFFF;
-    }
+        public void draw(GuiGraphics g, int role, int w, int h, int accent, float alpha, float hover) {
+            if (location == null) return;
+            RenderSystem.enableBlend();
+            RenderSystem.defaultBlendFunc();
+            float light = 1 + .26f * hover;
+            g.setColor(light, light, light, alpha * (.90f + .10f * hover));
+            strip(g, w, h, 0);
+            if (hover > .005f) {
+                g.setColor((accent >> 16 & 255) / 255f, (accent >> 8 & 255) / 255f, (accent & 255) / 255f,
+                    alpha * hover);
+                strip(g, w, h, 192);
+            }
+            if (role == LANGUAGE || role == ACCESSIBILITY) {
+                g.setColor(1, 1, 1, alpha);
+                g.blit(location, 0, 0, w, h, role == LANGUAGE ? 0f : 96f, 96f, 96, 96, 896, 288);
+            }
+            g.setColor(1, 1, 1, 1);
+        }
 
-    static int mix(int from, int to, float amount) {
-        int r = Math.round(Mth.lerp(amount, from >> 16 & 0xFF, to >> 16 & 0xFF));
-        int g = Math.round(Mth.lerp(amount, from >> 8 & 0xFF, to >> 8 & 0xFF));
-        int b = Math.round(Mth.lerp(amount, from & 0xFF, to & 0xFF));
-        return r << 16 | g << 8 | b;
+        public void flourish(GuiGraphics g, float cx, float cy, float half, int color, float alpha, float scale) {
+            if (location == null) return;
+            float pulse = .9f + .085f * Mth.sin((MenuTour.now() % 6700L) * Mth.TWO_PI / 6700f);
+            int length = Math.round(25 * scale);
+            int h = Math.round(12 * scale);
+            int gap = Math.round(half + 5 * scale);
+            RenderSystem.enableBlend();
+            RenderSystem.defaultBlendFunc();
+            g.setColor((color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, pulse * alpha);
+            int y = Math.round(cy - h*.5f);
+            g.blit(location, Math.round(cx) - gap - length, y, length, h, 204f, 96f, 183, 96, 896, 288);
+            g.blit(location, Math.round(cx) + gap, y, length, h, 503f, 96f, 183, 96, 896, 288);
+            g.setColor(1, 1, 1, 1);
+        }
+
+        private void strip(GuiGraphics g, int w, int h, float v) {
+            int side = Math.max(4, Math.round(h * .29f));
+            g.blit(location, 0, 0, side, h, 0f, v, 28, 96, 896, 288);
+            g.blit(location, side, 0, w - side * 2, h, 28f, v, 840, 96, 896, 288);
+            g.blit(location, w - side, 0, side, h, 868f, v, 28, 96, 896, 288);
+        }
     }
 }

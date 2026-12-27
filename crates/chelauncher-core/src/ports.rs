@@ -82,11 +82,18 @@ pub struct MinecraftInstallation {
     pub required_java_major: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetVerification {
+    Full,
+    ReuseVerified,
+}
+
 #[async_trait]
 pub trait MinecraftInstaller: Send + Sync {
     async fn install(
         &self,
         version_id: &str,
+        assets: AssetVerification,
         cancellation: CancellationToken,
     ) -> Result<MinecraftInstallation>;
 }
@@ -374,6 +381,7 @@ pub struct JavaRuntime {
     pub executable: PathBuf,
     pub major_version: u16,
     pub managed: bool,
+    pub tested_profile: chelauncher_domain::settings::JvmProfile,
 }
 
 /// What a game needs from Java.
@@ -384,6 +392,8 @@ pub struct JavaRequirement<'a> {
     pub minecraft_version: &'a str,
     /// Some loader builds only start on particular Java updates.
     pub loader: &'a LoaderSpec,
+    /// Only normal optimized starts may reuse a probe of an unchanged managed Java.
+    pub probe_profile: Option<chelauncher_domain::settings::JvmProfile>,
 }
 
 #[async_trait]
@@ -407,6 +417,8 @@ pub struct LaunchRequest<'a> {
     pub session: &'a Session,
     pub java: &'a JavaRuntime,
     pub memory_mib: u32,
+    pub vanilla_mode: chelauncher_domain::settings::VanillaMode,
+    pub measure_vanilla: bool,
     pub installation: &'a MinecraftInstallation,
     pub loader: &'a LoaderLaunchMetadata,
     pub game_directory: &'a std::path::Path,

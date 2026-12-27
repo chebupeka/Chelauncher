@@ -1,13 +1,13 @@
-// Run against the local Vite server with Playwright available in NODE_PATH.
+// With Playwright on NODE_PATH, pass --dist for the built UI, or use the local Vite server.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { chromium } = require("playwright");
 
-const baseUrl = process.env.CHELAUNCHER_TEST_URL || "http://127.0.0.1:1420";
+const { serveDist } = require("./check-mods-ui.cjs");
 const output = path.join(__dirname, "../artifacts/ui-checks");
 
-function mockLauncher({ empty = false, noProfile = false, versionFailure = false } = {}) {
+function mockLauncher({ empty = false, noProfile = false, versionFailure = false, generator = false } = {}) {
   const profile = { profileId: "profile", nickname: "Alex", skinModel: "CLASSIC" };
   const makeInstance = (id, displayName, minecraftVersion, loaderType = "FABRIC") => ({
     id, displayName, minecraftVersion, loader: { loaderType, version: loaderType === "FABRIC" ? "0.16.0" : null }, state: "READY", managedMods: [], updatedAt: new Date(0).toISOString(),
@@ -18,6 +18,7 @@ function mockLauncher({ empty = false, noProfile = false, versionFailure = false
     failVersions: versionFailure,
     failInstall: true,
     activeInstalls: 0,
+    releases: [],
     maxActiveInstalls: 0,
     crashNext: false,
     launchOptions: null,
@@ -36,11 +37,20 @@ function mockLauncher({ empty = false, noProfile = false, versionFailure = false
       if (command === "list_profiles") return noProfile ? [] : [profile];
       if (command === "create_offline_profile") return { ...profile, nickname: args.nickname };
       if (command === "list_instances") return structuredClone(state.instances);
+      if (command === "check_connection") return true;
+      if (command === "mod_inventory") return [];
+      if (command === "list_installed_games") return {versions: [], instanceIds: []};
       if (command === "get_settings") return { memoryMib: 4096, memoryAuto: true, gameWindow: { width: null, height: null, fullscreen: false }, extraJvmArgs: [] };
       if (command === "system_memory") return { totalMib: 16_200, recommendedMib: 10_240 };
       if (command === "launch_progress") return { stage: "MINECRAFT", filesPlanned: 200, filesDone: 50, bytesReceived: 4_000_000 };
       if (command === "set_launch_options") { state.launchOptions = args.options; return { memoryMib: args.options.memoryMib, ...args.options }; }
       if (command === "finish_startup") return;
+      if (command === "together_status") return {active:false};
+      if (command === "pack_cover") return null;
+      if (command === "ai_configured") return generator;
+      if (command === "list_ai_models") return [{id:"local/free",name:"Test",contextLength:16384}];
+      if (command === "generate_modpack") throw new Error("I/O error: failed to write E:\\Test (os error 112)");
+      if (command === "fps_boost_support") return [];
       if (command === "curseforge_configured") return true;
       if (command === "list_minecraft_versions") {
         if (state.failVersions) throw new Error("Версии временно недоступны");
@@ -71,7 +81,7 @@ function mockLauncher({ empty = false, noProfile = false, versionFailure = false
       if (command === "repair_game") { await new Promise(resolve => setTimeout(resolve, 300)); return { checkedMods: 2, downloadedBytes: 3 * 1024 * 1024 }; }
       if (command === "install_content_asset") { state.assets.push(args); return "Faithful"; }
       if (command === "launch_version" || command === "launch_instance") {
-        await new Promise(resolve => setTimeout(resolve, 600));
+        await new Promise(resolve => setTimeout(resolve, 1700));
         if (state.crashNext) {
           state.crashNext = false;
           return { success: false, code: -1, logFile: "C:/logs/crash.txt", crashHint: "Игре не хватило памяти. Увеличьте объём памяти в настройках.", logTail: ["java.lang.OutOfMemoryError: Java heap space"] };
@@ -105,7 +115,8 @@ function mockLauncher({ empty = false, noProfile = false, versionFailure = false
       if (command === "install_content_mod" || command === "install_curseforge_mod") {
         if (args.projectId === "200") throw new Error("Для «Несовместимый» нет версии под Minecraft ни на CurseForge, ни на Modrinth.");
         state.maxActiveInstalls = Math.max(state.maxActiveInstalls, ++state.activeInstalls);
-        await new Promise(resolve => setTimeout(resolve, 100));
+        if (state.pause) await new Promise(resolve => state.releases.push(resolve));
+        else await new Promise(resolve => setTimeout(resolve, 100));
         state.activeInstalls--;
         if (args.projectId === "300" && state.failInstall) { state.failInstall = false; throw new Error("Сеть временно недоступна"); }
         const target = state.instances.find(instance => instance.id === args.instanceId);
@@ -118,56 +129,201 @@ function mockLauncher({ empty = false, noProfile = false, versionFailure = false
   };
 }
 
+async function checkModCatalog(page, name, id, version) {
+  const button = name => page.getByRole("button", { name, exact: true });
+  const clickTab = label => page.locator(".mod-tabs").getByText(label).click();
+  const closeNotice = async () => {
+    const close = button("Закрыть сообщение");
+    if (await close.isVisible()) await close.click();
+  };
+  await page.locator(".instance-card").filter({hasText: name}).locator(".card-mods").click();
+  await button("Добавить Sodium").waitFor();
+  const target = page.getByRole("combobox", { name: "Выбрать сборку" });
+  assert.equal(await target.inputValue(), id);
+  const search = await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "search_content").at(-1));
+  assert.equal(search.args.query.minecraftVersion, version);
+  assert.equal(search.args.query.loader, "FABRIC");
+  await button("Добавить Sodium").click();
+  assert.ok(await button("Добавлено Sodium").isDisabled());
+  assert.equal(await page.getByRole("dialog").count(), 0, "One click must install without another dialog");
+  const install = await page.evaluate(() => window.launcherTest.calls.find(call => call.command === "install_content_mod"));
+  assert.deepEqual(install.args, { instanceId: id, provider: "curseforge", projectId: "100", fileId: null });
+  await clickTab("В сборке");
+  await button("Сведения о Sodium").waitFor();
+  await page.screenshot({path: path.join(output, "mods.png")});
+  await clickTab("Каталог");
+  await button("Добавить Несовместимый").click();
+  await page.getByText(/ни на CurseForge, ни на Modrinth/).waitFor();
+  await closeNotice();
+  await button("Добавить Повторная попытка").click();
+  await page.getByText(/Сеть временно недоступна/).waitFor();
+  await closeNotice();
+  await button("Добавить Повторная попытка").click();
+  await button("Добавлено Повторная попытка").waitFor();
+  await page.waitForFunction(() => window.launcherTest.activeInstalls === 0);
+  await target.selectOption("second");
+  await button("Выбрать версию Sodium").click();
+  const selected = page.locator(".project-page .target-bar [aria-checked=true]");
+  assert.ok((await selected.innerText()).includes("Вторая"), "Manual selection should keep the selected instance");
+  await page.keyboard.press("Escape");
+
+  // Hold both responses. Assertions on the confirmation label must not depend on network timing.
+  await page.evaluate(() => {window.launcherTest.pause = true;});
+  await button("Добавить Sodium").click();
+  await button("Добавить Повторная попытка").click();
+  await button("Добавлено Sodium").waitFor();
+  await button("Добавлено Повторная попытка").waitFor();
+  assert.equal(await page.evaluate(() => window.launcherTest.activeInstalls), 2);
+  assert.equal(await page.evaluate(() => window.launcherTest.maxActiveInstalls), 2);
+  await page.evaluate(() => {
+    const state = window.launcherTest;
+    state.pause = false;
+    state.releases.reverse().forEach(release => release());
+  });
+  await clickTab("В сборке");
+  await button("Сведения о Повторная попытка").waitFor();
+  await button("Сведения о Sodium").waitFor();
+  await page.getByRole("switch", { name: "Выключить Sodium" }).click();
+  const off = page.getByRole("switch", { name: "Включить Sodium" });
+  await off.waitFor();
+  assert.equal(await off.isChecked(), false);
+  await closeNotice();
+  await button("Управление Повторная попытка").click();
+  await button("Удалить мод").click();
+  await button("Подтвердить удаление").click();
+  await page.locator(".mod-inspector").waitFor({state:"detached"});
+  await closeNotice();
+  assert.equal(await page.locator(".mod-tile").count(), 1);
+  assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "remove_mod"))).map(call => call.args), [{ instanceId: "second", modId: "mod-300" }]);
+  await page.screenshot({ path: path.join(output, "mods-manage.png") });
+  await clickTab("Каталог");
+  assert.ok(await button("Добавлено Sodium").isDisabled(), "Disabled mods are still in this pack");
+  await button("Добавить Только на Modrinth").click();
+  await button("Добавлено Только на Modrinth").waitFor();
+  assert.equal((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "install_content_mod"))).at(-1).args.provider, "modrinth");
+  await page.getByLabel("Категории каталога").getByRole("radio", { name: "Ресурспаки", exact: true }).click();
+  await button("Установить Faithful").click();
+  await page.getByText("«Faithful» установлен в", { exact: false }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.launcherTest.assets[0]), { instanceId: id, minecraftVersion: null, loaderType: null, provider: "modrinth", projectId: "pack1", fileId: null });
+  assert.equal(await button("Установлен Faithful").isDisabled(), true);
+  await page.screenshot({ path: path.join(output, "catalog-packs.png") });
+}
+
 async function main() {
   await fs.mkdir(output, { recursive: true });
   const browser = await chromium.launch({ headless: true, channel: process.env.CHELAUNCHER_TEST_BROWSER || "msedge" });
   const failures = [];
+  let server;
   try {
+    if (process.argv.includes("--dist")) ({server} = await serveDist("ui-checks"));
+    const baseUrl = server ? "http://127.0.0.1:" + server.address().port : process.env.CHELAUNCHER_TEST_URL || "http://127.0.0.1:1420";
     const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, reducedMotion: "reduce" });
     await context.addInitScript(mockLauncher, {});
     const page = await context.newPage();
     page.on("pageerror", error => failures.push(error.message));
     await page.goto(baseUrl);
-    const version = page.getByRole("combobox", { name: "Версия для быстрого запуска" });
-    await version.waitFor();
-    await page.waitForFunction(() => document.querySelector(".quick-version select").value === "1.21.1");
-    await page.waitForFunction(() => document.querySelectorAll(".quick-version optgroup").length === 8);
-    assert.deepEqual(await version.locator('optgroup[label="С модами · Fabric"] option').allTextContents(), ["Fabric 1.21.1", "Fabric 1.20.1"], "Fabric is offered only for releases it supports");
-    assert.deepEqual(await version.locator('optgroup[label="С модами · Forge"] option').allTextContents(), ["Forge 1.20.1"]);
-    assert.deepEqual(await version.locator('optgroup[label="С модами · NeoForge"] option').allTextContents(), ["NeoForge 1.21.1"]);
-    assert.deepEqual(await version.locator('optgroup[label="С модами · Quilt"] option').allTextContents(), ["Quilt 1.21.1", "Quilt 1.20.1"]);
+    if (process.argv.includes("--mods-only")) {
+      page.setDefaultTimeout(7500);
+      await checkModCatalog(page, "Первая", "first", "1.20.1");
+      const empty = await browser.newPage({viewport: {width:860,height:600}, reducedMotion:"reduce"});
+      empty.on("pageerror", error => failures.push(error.message));
+      empty.setDefaultTimeout(7500);
+      await empty.addInitScript(mockLauncher, {empty:true});
+      await empty.goto(baseUrl);
+      await empty.getByRole("navigation").getByRole("button", {name:"Каталог"}).click();
+      await empty.getByRole("radio", {name:"Моды", exact:true}).click();
+      await empty.getByText("Чтобы добавить мод, выберите или создайте сборку", {exact:false}).waitFor();
+      assert.equal(await empty.getByRole("button", {name:"Добавить Sodium"}).isDisabled(), true);
+      assert.equal(await empty.locator(".mod-tabs").getByText("В сборке").isDisabled(), true);
+      await empty.locator(".mod-context").getByRole("button", {name:"Создать сборку"}).click();
+      await empty.getByRole("dialog").waitFor();
+      await empty.close();
+      assert.deepEqual(failures, []);
+      console.log("Concurrent mod installs, selected pack, conflict, retry, disabled mod detection, empty library and resource packs passed");
+      return;
+    }
+    page.setDefaultTimeout(15000);
+    await page.locator(".hud").waitFor();
+    assert.equal(await page.getByRole("navigation").getByRole("button",{name:"ИИ-сборка"}).count(),0);
+    const ai=await browser.newPage({viewport:{width:980,height:680},reducedMotion:"reduce"});
+    ai.setDefaultTimeout(13000);
+    ai.on("pageerror",error=>failures.push(error.message));
+    await ai.addInitScript(mockLauncher,{generator:true});
+    await ai.goto(baseUrl);
+    await ai.getByRole("navigation").getByRole("button",{name:"ИИ-сборка"}).click();
+    await ai.getByLabel("Во что хочется поиграть?").fill("Драконы и замки");
+    assert.equal(await ai.evaluate(()=>window.launcherTest.calls.some(c=>c.command==="list_ai_models")),false);
+    await ai.screenshot({path:path.join(output,"generator.png")});
+    await ai.getByRole("button",{name:"Выбрать модель"}).click();
+    await ai.waitForFunction(()=>window.launcherTest.calls.some(c=>c.command==="list_ai_models"));
+    await ai.getByRole("button",{name:"Подобрать моды"}).click();
+    await ai.getByText(/На диске мало места/).waitFor();
+    assert.equal(await ai.getByText(/os error 112/).isVisible(),false);
+    await ai.getByText("Подробнее").click();
+    await ai.getByText(/os error 112/).waitFor();
+    await ai.close();
+    const version = page.locator(".hud .vault-trigger");
+    const loader = name => page.locator(".quick-loaders").getByRole("radio", { name, exact: true });
+    const quick = page.locator(".hud .play-button");
+    const pick = async (engine, value) => {
+      await loader(engine).click();
+      await version.click();
+      const vault = page.locator(".vault");
+      await vault.locator(".vault-search input").fill(value);
+      await vault.locator(".vault-layers").getByRole("button", {name: value, exact:true}).click();
+      await version.getByText(value,{exact:true}).waitFor();
+    };
+    await version.getByText("1.21.1",{exact:true}).waitFor();
+    for(const [name, expected] of [
+      ["Fabric",["1.21.1","1.20.1"]],["Forge",["1.20.1"]],["NeoForge",["1.21.1"]],["Quilt",["1.21.1","1.20.1"]],
+      ["Vanilla",["1.21.1","1.20.1","1.12.2","24w14a","b1.7.3","a1.2.6"]]
+    ]) {
+      await loader(name).click();
+      await version.click();
+      const vault = page.locator(".vault");
+      await vault.waitFor();
+      while (await vault.locator(".dig-button").count()) await vault.locator(".dig-button").first().click();
+      assert.deepEqual(await vault.locator(".vault-layers .ore-chip").allTextContents(),expected,name+" filtering");
+      await vault.getByRole("button",{name:"Закрыть"}).click();
+    }
     await page.screenshot({ path: path.join(output, "quick-play.png") });
-    await version.selectOption("forge:1.20.1");
-    await page.getByRole("button", { name: "Починить", exact: true }).click();
-    await page.getByText("Forge 1.20.1: проверены игра, Java и загрузчик, модов: 2 — скачано заново 3 МБ.", { exact: true }).waitFor();
+    await pick("Forge","1.20.1");
+    await page.locator(".hud .tool-slot").filter({hasText:"Проверить и починить файлы"}).click();
+    await page.getByText("Forge 1.20.1: скачано заново 3 МБ", { exact: true }).waitFor();
     assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.find(call => call.command === "repair_game"))).args, { instanceId: null, minecraftVersion: "1.20.1", loaderType: "FORGE", profileId: "profile" });
-    await version.selectOption("b1.7.3");
-    await page.getByRole("button", { name: "Играть", exact: true }).last().click();
+    await pick("Vanilla","b1.7.3");
+    await quick.click();
     await page.waitForFunction(() => window.launcherTest.calls.some(call => call.command === "launch_version"));
     assert.equal(await page.getByRole("button", { name: "Запуск…", exact: true }).isDisabled(), true);
     const progress = page.getByRole("status", { name: "Подготовка игры" });
-    await progress.getByText("Загрузка Minecraft · 25%").waitFor();
+    await progress.getByText("Загрузка Minecraft").waitFor();
+    await progress.getByText("25%", {exact:true}).waitFor();
     assert.equal(await progress.getByRole("button", { name: "Отмена" }).isEnabled(), true, "Preparation can be cancelled");
     await page.screenshot({ path: path.join(output, "launch-progress.png") });
-    await page.getByText("Minecraft b1.7.3: игра завершена", { exact: true }).waitFor();
+    await progress.waitFor({state:"hidden"});
+    assert.equal(await page.getByText(/игра завершена/).count(), 0);
     const quickCalls = await page.evaluate(() => window.launcherTest.calls);
     assert.equal(quickCalls.some(call => call.command === "create_instance"), false, "Quick launch must not create an instance");
-    assert.deepEqual(quickCalls.find(call => call.command === "launch_version").args, { minecraftVersion: "b1.7.3", loaderType: "VANILLA", profileId: "profile" });
-    await version.selectOption("fabric:1.21.1");
+    assert.deepEqual(quickCalls.find(call => call.command === "launch_version").args, { minecraftVersion: "b1.7.3", loaderType: "VANILLA", profileId: "profile", withoutOptimizations:false });
+    await pick("Fabric","1.21.1");
     await page.getByRole("button", { name: "Играть", exact: true }).last().click();
-    await page.getByText("Fabric 1.21.1: игра завершена", { exact: true }).waitFor();
-    assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "launch_version"))).at(-1).args, { minecraftVersion: "1.21.1", loaderType: "FABRIC", profileId: "profile" });
-    await version.selectOption("b1.7.3");
+    await page.waitForFunction(()=>window.launcherTest.calls.filter(c=>c.command==="launch_version").length===2);
+    await page.waitForFunction(()=>!document.querySelector(".play-button")?.disabled);
+    assert.equal(await page.getByText(/игра завершена/).count(), 0);
+    assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "launch_version"))).at(-1).args, { minecraftVersion: "1.21.1", loaderType: "FABRIC", profileId: "profile", withoutOptimizations:false });
+    await pick("Vanilla","b1.7.3");
     await page.reload();
-    await page.waitForFunction(() => document.querySelector(".quick-version select").value === "b1.7.3");
+    await version.getByText("b1.7.3",{exact:true}).waitFor();
 
     await page.getByRole("button", { name: "Создать сборку", exact: true }).click();
     const create = page.getByRole("dialog", { name: "Создать сборку", exact: true });
     await create.getByLabel("Название сборки").fill("Моя сборка");
-    assert.equal(await create.getByRole("checkbox", { name: /Сразу включить FPS boost/ }).isChecked(), true, "FPS boost is offered by default for modded instances");
-    await create.getByText("Sodium, Lithium, FerriteCore и другие моды", { exact: false }).waitFor();
-    await create.getByText("Ядро рендера и дополнительные моды", { exact: true }).click();
-    await create.getByRole("checkbox", { name: "Dynamic FPS", exact: true }).check();
+    assert.equal(await create.getByRole("switch", { name: /Сразу включить FPS boost/ }).isChecked(), true, "FPS boost is offered by default for modded instances");
+    await create.getByText("Настроить FPS boost", { exact: true }).click();
+    await create.getByText("Lithium",{exact:true}).waitFor();
+    assert.equal(await create.getByRole("switch", { name: /Dynamic FPS/ }).count(),0);
+    await create.getByText("Дополнительные моды").click();
+    await create.getByRole("switch", { name: /Dynamic FPS/ }).click();
     await page.screenshot({ path: path.join(output, "create-boost.png") });
     assert.equal(await create.getByLabel("Имя папки").count(), 0);
     await create.getByRole("button", { name: "Создать сборку", exact: true }).click();
@@ -176,84 +332,50 @@ async function main() {
     assert.equal(creation.args.loaderType, "FABRIC");
     assert.equal(creation.args.loaderVersion, "0.16.0", "Stable Fabric must be selected automatically");
     assert.match(creation.args.directoryName, /^Pack-/);
-    await page.getByText("FPS boost для «Моя сборка» — поставлено: Sodium, Lithium; нет под эту версию: Voxy. Флаги Java для плавных кадров включены.", { exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "FPS boost ✓", exact: true }).count(), 1);
-    assert.deepEqual(await page.evaluate(() => window.launcherTest.boosts[0]), { engine: "AUTO", extras: ["dynamic-fps"] });
-    await page.getByRole("button", { name: "FPS boost ✓", exact: true }).click();
+    await page.getByText("FPS boost · установлено 2, пропущено 1", {exact:true}).waitFor();
+    const toast = page.locator(".toast");
+    assert.equal(await toast.getByText(/Voxy/).first().isVisible(), false);
+    await toast.getByText("Подробнее").click();
+    assert.match(await toast.innerText(),/Sodium, Lithium/);
+    assert.match(await toast.innerText(),/Voxy/);
+    await toast.getByText("Подробнее").click();
+    const boosted=page.locator(".hud .boost-tool[data-enabled=true]");
+    await boosted.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.launcherTest.boosts[0]), { engine:"AUTO", extras:["dynamic-fps"] });
+    await boosted.click();
     const boost = page.getByRole("dialog", { name: "FPS boost" });
-    assert.equal(await boost.getByRole("checkbox", { name: "Dynamic FPS", exact: true }).isChecked(), true, "The extras choice is remembered");
-    await boost.getByRole("radio", { name: /VulkanMod/ }).check();
-    await boost.getByText("С VulkanMod шейдеры не работают", { exact: false }).waitFor();
-    assert.equal(await boost.getByRole("checkbox", { name: "VulkanMod Extra", exact: true }).count(), 1);
+    await boost.getByText(/Дополнительные моды/).waitFor();
+    await page.screenshot({path:path.join(output,"fps-boost-simple.png")});
+    await boost.getByText(/Дополнительные моды/).click();
+    assert.equal(await boost.getByRole("switch", { name: /Dynamic FPS/ }).isChecked(), true, "The extras choice is remembered");
+    await boost.getByRole("radio", { name: /VulkanMod/ }).click();
+    await boost.getByText("Сначала отключите Iris", { exact: false }).waitFor();
+    assert.equal(await boost.getByRole("switch", { name: /VulkanMod Extra/ }).count(), 1);
     await page.screenshot({ path: path.join(output, "fps-boost.png") });
     await boost.getByRole("button", { name: "Установить", exact: true }).click();
     await page.waitForFunction(() => window.launcherTest.boosts.length === 2);
     assert.deepEqual(await page.evaluate(() => window.launcherTest.boosts[1]), { engine: "VULKAN", extras: ["dynamic-fps"] });
-    await page.getByRole("button", { name: "Добавить моды в сборку Моя сборка", exact: true }).click();
-    await page.getByRole("button", { name: "Добавить Sodium", exact: true }).waitFor();
-    assert.equal(await page.getByRole("combobox", { name: "Сборка для добавления модов" }).inputValue(), "created");
-    const search = await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "search_content").at(-1));
-    assert.equal(search.args.query.minecraftVersion, "1.21.1");
-    assert.equal(search.args.query.loader, "FABRIC");
-    await page.getByRole("button", { name: "Добавить Sodium", exact: true }).click();
-    await page.getByRole("button", { name: "Sodium уже установлен", exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Sodium уже установлен", exact: true }).isDisabled(), true);
-    assert.equal(await page.getByRole("dialog").count(), 0, "One click must install without another dialog");
-    const install = await page.evaluate(() => window.launcherTest.calls.find(call => call.command === "install_content_mod"));
-    assert.deepEqual(install.args, { instanceId: "created", provider: "curseforge", projectId: "100", fileId: null }, "The core picks the file for the chosen instance");
-    await page.getByText("Моды в сборке · 1", { exact: true }).click();
-    await page.locator(".installed-mods li").getByText("Sodium", { exact: true }).waitFor();
-    await page.screenshot({ path: path.join(output, "mods.png") });
+    await checkModCatalog(page, "Моя сборка", "created", "1.21.1");
 
-    await page.getByRole("button", { name: "Добавить Несовместимый", exact: true }).click();
-    await page.getByRole("alert").filter({ hasText: "ни на CurseForge, ни на Modrinth" }).waitFor();
-    await page.getByRole("button", { name: "Добавить Повторная попытка", exact: true }).click();
-    await page.getByRole("alert").filter({ hasText: "Сеть временно недоступна" }).waitFor();
-    await page.getByRole("button", { name: "Добавить Повторная попытка", exact: true }).click();
-    await page.getByRole("button", { name: "Повторная попытка уже установлен", exact: true }).waitFor();
-    await page.getByRole("combobox", { name: "Сборка для добавления модов" }).selectOption("second");
-    await page.getByRole("button", { name: "Добавить Sodium", exact: true }).waitFor();
-    await page.locator(".catalog-card").filter({ hasText: "Sodium" }).getByRole("button", { name: "Выбрать другую версию" }).click();
-    assert.equal(await page.getByRole("combobox", { name: "Установить в сборку" }).inputValue(), "second", "Manual file selection must preserve the chosen target");
-    await page.getByRole("button", { name: "Отмена", exact: true }).click();
-    await page.getByRole("button", { name: "Добавить Sodium", exact: true }).click();
-    await page.getByRole("button", { name: "Добавить Повторная попытка", exact: true }).click();
-    await page.getByRole("button", { name: "Sodium уже установлен", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Повторная попытка уже установлен", exact: true }).waitFor();
-    assert.equal(await page.evaluate(() => window.launcherTest.maxActiveInstalls), 2, "Mods must install in parallel without waiting for each other");
-    await page.getByText("Моды в сборке · 2", { exact: true }).click();
-    await page.getByRole("checkbox", { name: "Выключить Sodium" }).click();
-    await page.getByRole("checkbox", { name: "Включить Sodium" }).waitFor();
-    assert.equal(await page.getByRole("checkbox", { name: "Включить Sodium" }).isChecked(), false);
-    await page.getByRole("button", { name: "Удалить Повторная попытка" }).click();
-    await page.locator(".mod-remove-confirm").getByRole("button", { name: "Удалить", exact: true }).click();
-    await page.getByText("Моды в сборке · 1", { exact: true }).waitFor();
-    assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "remove_mod"))).map(call => call.args), [{ instanceId: "second", modId: "mod-300" }]);
-    await page.screenshot({ path: path.join(output, "mods-manage.png") });
-    await page.getByRole("button", { name: "Добавить Только на Modrinth", exact: true }).click();
-    await page.getByRole("button", { name: "Только на Modrinth уже установлен", exact: true }).waitFor();
-    assert.equal((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "install_content_mod"))).at(-1).args.provider, "modrinth");
-    await page.getByLabel("Категории каталога").getByRole("button", { name: "Ресурспаки", exact: true }).click();
-    await page.getByRole("button", { name: "Установить Faithful", exact: true }).click();
-    await page.getByText("«Faithful» установлен:", { exact: false }).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.launcherTest.assets[0]), { instanceId: "created", minecraftVersion: null, loaderType: null, provider: "modrinth", projectId: "pack1", fileId: null });
-    assert.equal(await page.getByRole("button", { name: "Faithful установлен", exact: true }).isDisabled(), true);
-    await page.screenshot({ path: path.join(output, "catalog-packs.png") });
-
-    await page.getByRole("navigation").getByRole("button", { name: "Сборки", exact: true }).click();
+    await page.getByRole("navigation").getByRole("button", { name: "Играть", exact: true }).click();
     await page.evaluate(() => { window.launcherTest.crashNext = true; });
-    await page.locator(".hero-actions").getByRole("button", { name: "Играть", exact: true }).click();
+    await page.locator(".instance-card").filter({hasText:"Моя сборка"}).locator(".card-launch").click();
     const crash = page.getByRole("alertdialog", { name: "Игра вылетела" });
     await crash.getByText("Игре не хватило памяти", { exact: false }).waitFor();
-    await crash.getByText("java.lang.OutOfMemoryError: Java heap space").waitFor();
-    assert.equal(await crash.getByRole("button", { name: "Открыть лог" }).count(), 1);
+    const technical = crash.getByText("java.lang.OutOfMemoryError: Java heap space");
+    assert.equal(await technical.isVisible(), false);
     await page.screenshot({ path: path.join(output, "crash.png") });
+    await crash.getByText("Подробности ошибки").click();
+    await technical.waitFor();
+    assert.equal(await crash.getByRole("button", { name: "Открыть лог" }).count(), 1);
+    await page.screenshot({ path: path.join(output, "crash-details.png") });
     await crash.getByRole("button", { name: "Понятно" }).click();
     await crash.waitFor({ state: "hidden" });
+    assert.equal(await page.locator('.toast[data-kind="error"]').getByText(/код завершения/).count(), 0);
 
     await page.getByRole("navigation").getByRole("button", { name: "Настройки", exact: true }).click();
-    await page.getByText("В компьютере 16 ГБ ОЗУ", { exact: false }).waitFor();
-    assert.match(await page.locator(".settings-card").first().locator(".memory-value").innerText(), /^10\s*ГБ$/);
+    await page.locator(".memory-value").getByText("ГБ из 16").waitFor();
+    assert.match(await page.locator(".settings-card").first().locator(".memory-value").innerText(), /^10\s*ГБ из 16$/);
     await page.getByLabel("Ширина").fill("1280");
     await page.getByLabel("Высота").fill("720");
     await page.locator(".settings-card").nth(1).getByRole("button", { name: "Сохранить" }).click();
@@ -263,6 +385,7 @@ async function main() {
 
     await page.getByRole("button", { name: "Играть", exact: true }).first().click();
     await page.setViewportSize({ width: 860, height: 600 });
+    assert.equal(await page.locator('.toast[data-kind="success"]').count(), 0);
     await page.screenshot({ path: path.join(output, "quick-play-small.png") });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
 
@@ -271,24 +394,24 @@ async function main() {
     const emptyPage = await emptyContext.newPage();
     emptyPage.on("pageerror", error => failures.push(error.message));
     await emptyPage.goto(baseUrl);
-    await emptyPage.getByRole("alert").filter({ hasText: "Версии временно недоступны" }).waitFor();
-    await emptyPage.evaluate(() => { window.launcherTest.failVersions = false; });
-    await emptyPage.getByRole("button", { name: "Повторить загрузку версий", exact: true }).click();
-    await emptyPage.waitForFunction(() => document.querySelector(".quick-version select").value === "1.21.1");
-    await emptyPage.getByRole("button", { name: "Играть", exact: true }).last().click();
-    await emptyPage.getByLabel("Ваш никнейм").count().then(async count => {
-      const input = count ? emptyPage.getByLabel("Ваш никнейм") : emptyPage.locator("#nickname");
-      await input.fill("Player");
-    });
-    await emptyPage.getByRole("button", { name: "Сохранить профиль" }).click();
+    await emptyPage.getByLabel("Никнейм",{exact:true}).fill("Player");
+    await emptyPage.locator(".switcher-new").getByRole("button",{name:"Войти"}).click();
+    await emptyPage.getByRole("button",{name:"Личный кабинет Player"}).waitFor();
+    assert.equal(await emptyPage.locator('.toast[data-kind="success"]').count(),0);
+    assert.equal(await emptyPage.getByRole("button",{name:"Импорт .mrpack"}).innerText(),"Импорт");
+    await emptyPage.locator(".hud").getByRole("alert").filter({hasText:"Версии временно недоступны"}).waitFor();
+    await emptyPage.evaluate(() => {window.launcherTest.failVersions=false;});
+    await emptyPage.locator(".hud").getByRole("button",{ name: "Повторить", exact:true }).click();
+    await emptyPage.locator(".hud .vault-trigger").getByText("1.21.1",{exact:true}).waitFor();
     await emptyPage.getByRole("button", { name: "Каталог", exact: true }).click();
-    await emptyPage.getByRole("button", { name: "Моды", exact: true }).click();
-    await emptyPage.getByText("Сначала создайте свою сборку с модами.", { exact: true }).waitFor();
+    await emptyPage.getByRole("radio", { name: "Моды", exact: true }).click();
+    await emptyPage.getByText("Чтобы добавить мод, выберите или создайте сборку", { exact: false }).waitFor();
     assert.equal(await emptyPage.getByRole("button", { name: "Добавить Sodium", exact: true }).isDisabled(), true);
     assert.deepEqual(failures, [], "No uncaught browser errors");
     console.log("UI checks passed: all version types, remembered choice, launch without instance, simple creation, correct mod target, stable file selection, duplicate prevention, parallel installs, Fabric/Forge/NeoForge/Quilt quick launch, repair, FPS boost, Modrinth mods, resource packs, launch progress, mod toggle and removal, crash dialog, auto memory and window settings, incompatibility, retry, manual selection, empty state, profile setup, small window.");
     console.log(`Screenshots: ${output}`);
   } finally {
+    server?.close();
     await browser.close();
   }
 }

@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use chelauncher_core::ProcessRunner;
 use chelauncher_domain::{
     DomainError, Result,
-    launch::{LaunchPlan, ProcessExit},
+    launch::{FrameStats, LaunchPlan, ProcessExit},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -54,8 +54,16 @@ impl ProcessRunner for TokioProcessRunner {
         let (stdout_path, stderr_path) = self.prepare_logs(plan).await?;
         let started = std::time::SystemTime::now();
         let mut command = Command::new(&plan.java_executable);
+        command.args(&plan.jvm_args);
+        let sample = plan.vanilla.measure_frames().then(|| {
+            let path = stdout_path.with_file_name(format!("frames-{}.json", uuid::Uuid::new_v4()));
+            // An environment value also preserves non-ANSI Windows profile names.
+            command
+                .arg("-Dchelauncher.frames=true")
+                .env("CHELAUNCHER_FRAME_FILE", &path);
+            path
+        });
         command
-            .args(&plan.jvm_args)
             .arg("-cp")
             .arg(plan.classpath_argument())
             .arg(&plan.main_class)
@@ -91,11 +99,22 @@ impl ProcessRunner for TokioProcessRunner {
         join_capture(stdout_task).await?;
         join_capture(stderr_task).await?;
 
+        let frame_stats = if let Some(path) = sample {
+            let stats = read_frame_stats(&path).await;
+            let _ = tokio::fs::remove_file(path).await;
+            stats
+        } else {
+            None
+        };
         let Some(status) = outcome else {
             return Err(DomainError::Conflict("launch cancelled".into()));
         };
         Ok(crate::crash::explain_failure(
-            ProcessExit::finished(status.code(), status.success()),
+            ProcessExit {
+                vanilla: plan.vanilla,
+                frame_stats,
+                ..ProcessExit::finished(status.code(), status.success())
+            },
             started,
             &plan.working_directory,
             &stdout_path,
@@ -103,6 +122,29 @@ impl ProcessRunner for TokioProcessRunner {
         )
         .await)
     }
+}
+
+// A failed, cancelled or too-short session must never reuse an earlier result.
+async fn read_frame_stats(path: &Path) -> Option<FrameStats> {
+    let metadata = tokio::fs::symlink_metadata(path).await.ok()?;
+    if !metadata.is_file() || metadata.len() > 2048 {
+        return None;
+    }
+    let file = tokio::fs::File::open(path).await.ok()?;
+    let mut bytes = Vec::new();
+    file.take(2049).read_to_end(&mut bytes).await.ok()?;
+    if bytes.len() > 2048 {
+        return None;
+    }
+    let stats: FrameStats = serde_json::from_slice(&bytes).ok()?;
+    (stats.frame_count >= 30
+        && stats.duration_ms >= 5000
+        && (0.0..=1_000_000.0).contains(&stats.average_fps)
+        && (0.0..=1000.0).contains(&stats.p95_ms)
+        && (stats.p95_ms..=1000.0).contains(&stats.p99_ms)
+        && stats.over100_ms <= stats.over50_ms
+        && stats.over50_ms <= stats.frame_count)
+        .then_some(stats)
 }
 
 async fn join_capture(task: tokio::task::JoinHandle<Result<()>>) -> Result<()> {
@@ -185,6 +227,28 @@ mod tests {
     use tokio::io::AsyncWriteExt;
 
     use super::*;
+
+    #[tokio::test]
+    async fn frame_stats_are_optional_bounded_and_validate_the_sample() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("stats.json");
+        assert!(read_frame_stats(&path).await.is_none());
+        let valid = r#"{"frameCount":1200,"durationMs":10000,"averageFps":120.0,
+            "p95Ms":9.2,"p99Ms":15.5,"over50Ms":4,"over100Ms":1}"#;
+        tokio::fs::write(&path, valid).await.unwrap();
+        assert_eq!(read_frame_stats(&path).await.unwrap().over100_ms, 1);
+        for invalid in [
+            valid.replace("15.5", "1.5"),
+            valid.replace("10000", "100"),
+            valid.replace("1200", "12"),
+            valid.replace("Ms\":4", "Ms\":0"),
+            format!("{valid}{}", " ".repeat(2048)),
+            "incomplete".into(),
+        ] {
+            tokio::fs::write(&path, invalid).await.unwrap();
+            assert!(read_frame_stats(&path).await.is_none());
+        }
+    }
 
     #[tokio::test]
     async fn captured_output_is_bounded_and_marked() {

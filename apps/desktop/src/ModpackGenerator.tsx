@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { ErrorNote } from "./Panel";
 import { launcherApi, readError, type AiModel, type GeneratedMod, type GeneratedModpack, type Instance, type MinecraftVersion } from "./api";
 import { VaultPicker, versionLayers, type VaultLayer } from "./Pickers";
 import packageIcon from "./assets/icons/package.png";
@@ -7,10 +8,13 @@ type GeneratorProps = {
   configured: boolean;
   catalogConfigured: boolean;
   versions: MinecraftVersion[];
-  gameRunning: boolean;
-  onBusyChange: (busy: boolean) => void;
+  runningId: string | null;
+  pendingMods: string[];
+  instances: Instance[];
+  onMessage: (text: string, kind?: "success" | "error") => void;
+  onPendingChange: (key: string, active: boolean) => void;
   onInstalled: (instance: Instance) => void;
-  onOpen: () => void;
+  onOpen: (id: string) => void;
 };
 
 type Progress = { done: number; total: number; current: string };
@@ -19,10 +23,11 @@ type Outcome = { instance: Instance; installed: number; failed: Failure[] };
 
 const moddedVersions = ["1.21.1", "1.20.1"];
 
-export function ModpackGenerator({ configured, catalogConfigured, versions, gameRunning, onBusyChange, onInstalled, onOpen }: GeneratorProps) {
+export function ModpackGenerator({ configured, catalogConfigured, versions, runningId, pendingMods, instances, onMessage, onPendingChange, onInstalled, onOpen }: GeneratorProps) {
   const releases = versions.filter(version => version.releaseType === "release");
   const [prompt, setPrompt] = useState("");
   const [version, setVersion] = useState("");
+  const [chooseModel,setChooseModel] = useState(false);
   const [models, setModels] = useState<AiModel[]>([]);
   const [modelId, setModelId] = useState("");
   const [modelsError, setModelsError] = useState("");
@@ -38,6 +43,8 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, game
   const ready = configured && catalogConfigured;
   const chosen = pack?.mods.filter(mod => !excluded.includes(mod.project.projectId)) ?? [];
   const installing = progress !== null;
+  const created = instances.find(instance => instance.id === outcome?.instance.id);
+  const retryBlocked = !created || runningId === created.id || pendingMods.some(key => key.startsWith(created.id + ":"));
 
   // The newest release rarely has many Fabric mods yet; start from the versions modders target most.
   useEffect(() => {
@@ -46,13 +53,13 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, game
   }, [versions, version]);
 
   useEffect(() => {
-    if (!configured) return;
+    if (!ready || !chooseModel) return;
     let active = true;
     launcherApi.aiModels()
       .then(available => { if (active) setModels(available); })
       .catch(reason => { if (active) setModelsError(readError(reason)); });
     return () => { active = false; };
-  }, [configured]);
+  }, [ready,chooseModel]);
 
   async function generate(event: FormEvent) {
     event.preventDefault();
@@ -79,8 +86,8 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, game
   }
 
   async function install() {
-    if (!pack || !chosen.length || installing || gameRunning) return;
-    setError(""); onBusyChange(true);
+    if (!pack || !chosen.length || installing) return;
+    setError("");
     setProgress({ done: 0, total: chosen.length, current: "Fabric" });
     try {
       const loaders = await launcherApi.loaderVersions(pack.minecraftVersion, "FABRIC");
@@ -89,8 +96,8 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, game
       const instance = await launcherApi.createInstance(name.trim() || pack.name, `Pack-${crypto.randomUUID()}`, pack.minecraftVersion, "FABRIC", loaderVersion);
       onInstalled(instance);
       setOutcome(await installMods(instance, chosen, 0)); setPack(null);
-    } catch (reason) { setError(readError(reason)); }
-    finally { setProgress(null); onBusyChange(false); }
+    } catch (reason) { setError(readError(reason)); onMessage(readError(reason), "error"); }
+    finally { setProgress(null); }
   }
 
   /** One at a time: later mods often share dependencies that earlier ones already brought in. */
@@ -98,48 +105,54 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, game
     let instance = start;
     let installed = alreadyInstalled;
     const failed: Failure[] = [];
-    for (const [index, mod] of mods.entries()) {
-      setProgress({ done: index, total: mods.length, current: mod.project.name });
-      if (instance.managedMods.some(item => String(item.projectId) === mod.project.projectId)) { installed++; continue; }
-      try { instance = await launcherApi.installCurseforgeMod(instance.id, mod.project.projectId, mod.file.fileId); installed++; }
-      catch (reason) { failed.push({ mod, message: installProblem(reason) }); }
-    }
-    onInstalled(instance);
-    return { instance, installed, failed };
+    const key = start.id + ":generate";
+    onPendingChange(key, true);
+    try {
+      for (const [index, mod] of mods.entries()) {
+        setProgress({ done: index, total: mods.length, current: mod.project.name });
+        if (instance.managedMods.some(item => String(item.projectId) === mod.project.projectId)) { installed++; continue; }
+        try { instance = await launcherApi.installCurseforgeMod(instance.id, mod.project.projectId, mod.file.fileId); installed++; }
+        catch (reason) { failed.push({ mod, message: installProblem(reason) }); }
+      }
+      onInstalled(instance);
+      onMessage("«" + instance.displayName + "» · установлено " + installed + ", ошибок " + failed.length, failed.length ? "error" : "success");
+      return { instance, installed, failed };
+    } finally { onPendingChange(key, false); }
   }
 
   async function retryFailed() {
-    if (!outcome?.failed.length || installing || gameRunning) return;
-    setError(""); onBusyChange(true);
-    try { setOutcome(await installMods(outcome.instance, outcome.failed.map(item => item.mod), outcome.installed)); }
+    if (!outcome?.failed.length || installing || retryBlocked) return;
+    setError("");
+    try { setOutcome(await installMods(created!, outcome.failed.map(item => item.mod), outcome.installed)); }
     catch (reason) { setError(readError(reason)); }
-    finally { setProgress(null); onBusyChange(false); }
+    finally { setProgress(null); }
   }
 
   const modelName = (id: string) => models.find(model => model.id === id)?.name ?? id;
 
   return <div className="page-scroll catalog-page generator-page">
     <div className="catalog-content">
-      {!ready ? <div className="catalog-notice" data-glass><div><strong>Генератор недоступен</strong><span>{configured ? "Каталог CurseForge не подключён. Установите последнюю версию лаунчера." : "В этой сборке лаунчера нет ключа OpenRouter. Добавьте CHELAUNCHER_OPENROUTER_API_KEY в .env.openrouter и пересоберите лаунчер."}</span></div></div> : <>
+      {!ready ? <div className="catalog-notice" data-glass>Генератор сейчас недоступен. Попробуйте собрать набор из каталога.</div> : <>
         <form className="generator-form" data-glass onSubmit={generate}>
-          <label htmlFor="generator-prompt">Какую сборку собрать?</label>
-          <textarea id="generator-prompt" value={prompt} maxLength={2000} rows={4} disabled={generating || installing} onChange={event => setPrompt(event.target.value)} placeholder="Например: 40 модов — магия, драконы и замки, без сложной техники" />
+          <label htmlFor="generator-prompt">Во что хочется поиграть?</label>
+          <textarea id="generator-prompt" value={prompt} maxLength={2000} rows={4} disabled={generating || installing} onChange={event => setPrompt(event.target.value)} placeholder="Мир с магией, драконами и замками" />
           <div className="generator-options curseforge-filters">
             <VaultPicker label="Версия Minecraft" value={version} disabled={generating || installing} onChange={setVersion} layers={versionLayers(releases)} />
-            <VaultPicker label="Модель ИИ" value={modelId} disabled={generating || installing} display={modelId ? undefined : "Авто"} onChange={setModelId} layers={modelLayers(models)} />
+            {chooseModel ? <VaultPicker label="Модель ИИ" value={modelId} disabled={generating || installing} display={modelId ? undefined : "Авто"} onChange={setModelId} layers={modelLayers(models)} /> : <button type="button" className="panel-action" disabled={generating||installing} onClick={()=>setChooseModel(true)}>Выбрать модель</button>}
           </div>
           {modelsError && <p className="settings-footnote">Список моделей не загрузился, работает «Авто».</p>}
           <div className="generator-actions">
+            <span className="settings-footnote">Описание получит ИИ. Не вводите личные данные.</span>
             {generating && <button type="button" className="secondary-button" onClick={cancel}>Отмена</button>}
-            <button className="primary-button" type="submit" disabled={generating || installing || !prompt.trim() || !version}>{generating ? "Подбираем моды…" : pack ? "Сгенерировать заново" : "Сгенерировать"}</button>
+            <button className="primary-button" type="submit" disabled={generating || installing || !prompt.trim() || !version}>{generating ? "Подбираем моды…" : pack ? "Подобрать заново" : "Подобрать моды"}</button>
           </div>
         </form>
-        {error && <div className="curseforge-error" role="alert">{error}</div>}
+        <ErrorNote message={error} />
         {pack && !generating && <section className="generator-result">
           <div className="generator-summary" data-glass>
             <label>Название сборки<input value={name} maxLength={60} disabled={installing} onChange={event => setName(event.target.value)} /></label>
             {pack.description && <p>{pack.description}</p>}
-            <div className="card-badges"><span className="badge">Minecraft {pack.minecraftVersion}</span><span className="badge">Fabric</span><span className="badge">Модель: {modelName(pack.modelId)}</span></div>
+            <div className="card-badges"><span className="badge">Minecraft {pack.minecraftVersion}</span><span className="badge">Fabric</span>{chooseModel && <span className="badge">{modelName(pack.modelId)}</span>}</div>
           </div>
           <div className="catalog-section-title"><h2>Моды</h2><span>Выбрано {chosen.length} из {pack.mods.length}</span></div>
           <div className="generator-mods">{pack.mods.map(mod => {
@@ -152,10 +165,9 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, game
           })}</div>
           {pack.unresolved.length > 0 && <details className="installed-mods" data-glass><summary>Не удалось подобрать · {pack.unresolved.length}</summary><ul>{pack.unresolved.map(item => <li key={item.name}><span>{item.name}</span><small>{item.problem}</small></li>)}</ul></details>}
           {progress && <InstallProgress progress={progress} />}
-          {gameRunning && <p className="settings-footnote">Устанавливать можно после завершения игры.</p>}
-          <div className="generator-actions"><button className="primary-button" disabled={installing || gameRunning || !chosen.length || !name.trim()} onClick={() => void install()}>{installing ? "Установка…" : `Создать сборку · ${chosen.length}`}</button></div>
+          <div className="generator-actions"><button className="primary-button" disabled={installing || !chosen.length || !name.trim()} onClick={() => void install()}>{installing ? "Установка…" : `Создать сборку · ${chosen.length}`}</button></div>
         </section>}
-        {outcome && <div className="catalog-notice generator-outcome" data-glass role="status"><div><strong>Сборка «{outcome.instance.displayName}» готова</strong><span>Установлено модов: {outcome.installed}{outcome.failed.length ? `, не удалось: ${outcome.failed.length}` : ""}.</span>{outcome.failed.length > 0 && <ul className="generator-failed">{outcome.failed.map(item => <li key={item.mod.project.projectId}>{item.mod.project.name}: {item.message}</li>)}</ul>}{progress && <InstallProgress progress={progress} />}</div><div className="generator-outcome-actions">{outcome.failed.length > 0 && <button className="secondary-button" disabled={installing || gameRunning} onClick={() => void retryFailed()}>{installing ? "Повторяем…" : `Повторить · ${outcome.failed.length}`}</button>}<button className="primary-button" disabled={installing} onClick={onOpen}>К сборке</button></div></div>}
+        {outcome && <div className="catalog-notice generator-outcome" data-glass role="status"><div><strong>Сборка «{outcome.instance.displayName}» готова</strong><span>Установлено модов: {outcome.installed}{outcome.failed.length ? `, не удалось: ${outcome.failed.length}` : ""}.</span>{outcome.failed.length > 0 && <ul className="generator-failed">{outcome.failed.map(item => <li key={item.mod.project.projectId}>{item.mod.project.name}: {item.message}</li>)}</ul>}{progress && <InstallProgress progress={progress} />}</div><div className="generator-outcome-actions">{outcome.failed.length > 0 && <button className="secondary-button" disabled={installing || retryBlocked} onClick={() => void retryFailed()}>{installing ? "Повторяем…" : `Повторить · ${outcome.failed.length}`}</button>}<button className="primary-button" disabled={installing || !created} onClick={() => onOpen(outcome.instance.id)}>К сборке</button></div></div>}
       </>}
     </div>
   </div>;

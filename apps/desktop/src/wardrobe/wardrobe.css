@@ -1,0 +1,267 @@
+.wardrobe-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 278px;
+  gap: 18px;
+  min-height: 0;
+}
+.wardrobe .panel-body > .wardrobe-layout {
+  flex-shrink: 1;
+  min-height: 360px;
+}
+.skin-shelf,
+.skin-inspector {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 9px;
+}
+.skin-shelf {
+  min-height: 0;
+}
+.skin-inspector {
+  padding: 10px;
+  background: #080b1255;
+  align-self: start;
+  max-height: 100%;
+  overflow: auto;
+}
+.skin-inspector > .panel-row > .panel-tabs {
+  flex: 1;
+}
+.skin-shelf select {
+  max-width: 210px;
+}
+.skin-shelf .panel-row > .grow,
+.skin-inspector input.grow {
+  width: 50px;
+}
+.skin-stage-preview {
+  background:
+    radial-gradient(ellipse at center, #32465c88, transparent 70%),
+    repeating-linear-gradient(45deg, #161b2570 0 7px, #171e2870 7px 14px);
+}
+.skin-inspector .skin-viewer,
+.outfit-grid .skin-viewer {
+  width: 100%;
+  height: calc(var(--scale) * 39px);
+  flex-shrink: 0;
+}
+.skin-tiles {
+  flex: 1;
+  overflow: auto;
+  display: grid;
+  align-content: start;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  min-height: 140px;
+  padding-right: 2px;
+  max-height: 44vh;
+}
+.skin-tiles > div {
+  grid-column: 1/-1;
+  color: var(--muted);
+}
+.skin-tile {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  align-content: end;
+  justify-items: center;
+  min-height: 117px;
+  background: linear-gradient(165deg, #262d3b, #1d202b);
+  border: 1px solid #ffffff0f;
+  color: #d9dce6;
+  padding: 8px 4px;
+  font-size: 11px;
+}
+.skin-tile img {
+  height: 84px;
+  image-rendering: pixelated;
+  filter: drop-shadow(3px 4px 0 #0005);
+}
+.skin-tile span {
+  max-width: 100%;
+  line-height: 1.55;
+  min-height: 17px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.skin-tile:hover {
+  background: #323c4e;
+}
+.skin-tile[aria-pressed="true"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: #273c39;
+}
+.skin-paging {
+  justify-content: space-between;
+}
+.skin-link {
+  background: none;
+  border: none;
+  text-align: left;
+  color: var(--accent);
+  padding: 0 3px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.wardrobe footer .grow {
+  font-size: 12px;
+  flex: 1;
+  min-width: 130px;
+}
+.skin-customize {
+  min-height: 32px;
+}
+.tool-panel.outfit-builder {
+  width: min(865px, 94vw);
+}
+.outfit-grid {
+  display: grid;
+  min-height: min-content;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  align-items: center;
+}
+.outfit-grid > aside {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: center;
+}
+.outfit-grid > aside strong {
+  user-select: text;
+  font-size: 14px;
+}
+.outfit-grid > aside small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.outfit-grid > aside button {
+  align-self: center;
+}
+.outfit-controls {
+  display: grid;
+  gap: 11px;
+}
+.outfit-controls > * {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  grid-template-columns: 72px minmax(0, 1fr);
+  font-size: 13px;
+  color: #e4ebf6;
+}
+.outfit-swatches {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  justify-items: stretch;
+  gap: 6px;
+}
+.outfit-swatches button {
+  position: relative;
+  border: 1px solid #ffffff25;
+  box-shadow:
+    inset 0 -3px 0 #0002,
+    inset 0 2px 0 #fff2;
+  min-width: 0;
+  background: #242b3a;
+  color: var(--text);
+  height: 31px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.outfit-swatches button:hover {
+  outline: 2px solid #b3dbef;
+}
+.outfit-swatches button[aria-pressed="true"] {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+.outfit-swatches button[aria-pressed="true"]:empty::after {
+  content: "✓";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  font-size: 16px;
+  text-shadow:
+    0 1px 3px #000,
+    0 -1px 3px #000;
+}
+@media (max-height: 680px) {
+  .outfit-controls {
+    gap: 8px;
+  }
+  .outfit-swatches button {
+    height: 28px;
+  }
+  .outfit-grid {
+    grid-template-columns: minmax(0, 1fr) 212px;
+    gap: 16px;
+  }
+  .skin-inspector .skin-viewer {
+    height: 172px;
+  }
+}
+.skin-editor-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  align-items: center;
+}
+.paint-sheet {
+  position: relative;
+  margin: auto;
+  background: repeating-conic-gradient(#282d38 0 25%, #3b414d 0 50%) 0/24px 24px;
+}
+.paint-sheet canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}
+.paint-sheet i {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(#11172557 1px, transparent 1px), linear-gradient(90deg, #11172557 1px, transparent 1px);
+}
+.skin-editor input[type="color"] {
+  width: 38px;
+  height: 36px;
+  border: none;
+  padding: 2px;
+}
+@media (max-width: 960px), (max-height: 680px) {
+  .wardrobe-layout {
+    grid-template-columns: minmax(0, 1fr) 256px;
+    gap: 11px;
+  }
+  .wardrobe .panel-tabs button,
+  .wardrobe .panel-action {
+    padding: 7px 8px;
+    font-size: 12px;
+  }
+  .skin-tile {
+    min-height: 100px;
+  }
+  .skin-tile img {
+    height: 66px;
+  }
+  .skin-shelf select {
+    max-width: 142px;
+  }
+  .skin-paging small {
+    font-size: 10px;
+  }
+  .skin-editor-grid {
+    grid-template-columns: minmax(0, 1fr) 200px;
+  }
+}

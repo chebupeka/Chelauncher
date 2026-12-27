@@ -31,7 +31,22 @@ fn main() {
         )
         .expect("write bundled credential");
     }
-    tauri_build::build();
+    // Tauri's resource.lib is passed to binary targets only. Unit-test
+    // executables using the IPC runtime also import TaskDialogIndirect, which
+    // needs Common Controls 6. Let MSVC embed the same dependency in both.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
+        tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+            .expect("Tauri Windows resources");
+        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+        );
+    } else {
+        tauri_build::build();
+    }
 }
 
 fn bundled_key(variable: &str, file: &str) -> Option<String> {

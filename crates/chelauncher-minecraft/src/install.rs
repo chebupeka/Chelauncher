@@ -6,8 +6,8 @@ use std::{
 
 use async_trait::async_trait;
 use chelauncher_core::{
-    ArchiveExtractor, DownloadManager, DownloadRequest, ExpectedHash, HashAlgorithm,
-    MinecraftInstallation, MinecraftInstaller, MinecraftMetadataProvider,
+    ArchiveExtractor, AssetVerification, DownloadManager, DownloadRequest, ExpectedHash,
+    HashAlgorithm, MinecraftInstallation, MinecraftInstaller, MinecraftMetadataProvider,
 };
 use chelauncher_domain::{DomainError, Result};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -16,6 +16,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
+    asset_cache::PendingVerification,
     metadata::{AssetIndex, DownloadArtifact, VersionMetadata},
     rules::{RuleContext, rules_allow},
 };
@@ -39,6 +40,18 @@ impl MinecraftDirectories {
             versions: root.join("versions"),
         }
     }
+}
+
+struct AssetPlan {
+    name: String,
+    index: AssetIndex,
+    requests: Vec<DownloadRequest>,
+    receipt: Option<PendingVerification>,
+}
+
+struct InstalledLibraries {
+    classpath: Vec<PathBuf>,
+    natives: Vec<(PathBuf, Vec<String>)>,
 }
 
 #[derive(Clone)]
@@ -159,11 +172,12 @@ impl VanillaMinecraftInstaller {
         Ok((metadata, metadata_path))
     }
 
-    async fn install_assets(
+    async fn prepare_assets(
         &self,
         metadata: &VersionMetadata,
+        verification: AssetVerification,
         cancellation: &CancellationToken,
-    ) -> Result<(String, Option<PathBuf>, bool)> {
+    ) -> Result<AssetPlan> {
         let asset_name = metadata
             .assets
             .clone()
@@ -200,7 +214,13 @@ impl VanillaMinecraftInstaller {
                 reason: error.to_string(),
             })?;
         let mut requests = Vec::with_capacity(index.objects.len());
+        // A single content-addressed file may have several logical names.
+        // Deduplicate before collecting stamps so every receipt maps to one file.
+        let mut seen = HashSet::with_capacity(index.objects.len());
         for object in index.objects.values() {
+            if !seen.insert(&object.hash) {
+                continue;
+            }
             validate_sha1(&object.hash)?;
             let prefix = &object.hash[..2];
             let url = Url::parse(&format!("{ASSET_BASE_URL}{prefix}/{}", object.hash))
@@ -222,7 +242,46 @@ impl VanillaMinecraftInstaller {
                 sensitive_header_names: Vec::new(),
             });
         }
+        let receipt = if verification == AssetVerification::ReuseVerified
+            && !index.virtual_
+            && !index.map_to_resources
+        {
+            validate_sha1(&artifact.sha1)?;
+            let path = self
+                .directories
+                .assets
+                .join(".chelauncher-verified-v1")
+                .join(format!("{}.json", artifact.sha1));
+            let (remaining, check) =
+                PendingVerification::filter(path, requests, cancellation.clone()).await?;
+            requests = remaining;
+            Some(check)
+        } else {
+            None
+        };
+        Ok(AssetPlan {
+            name: asset_name,
+            index,
+            requests,
+            receipt,
+        })
+    }
+
+    async fn install_assets(
+        &self,
+        plan: AssetPlan,
+        cancellation: &CancellationToken,
+    ) -> Result<(String, Option<PathBuf>, bool)> {
+        let AssetPlan {
+            name: asset_name,
+            index,
+            requests,
+            receipt,
+        } = plan;
         self.download_many(requests, cancellation).await?;
+        if let Some(receipt) = receipt {
+            receipt.finish().await;
+        }
         let legacy_directory = if index.virtual_ || index.map_to_resources {
             Some(
                 self.materialize_legacy_assets(&asset_name, &index, cancellation)
@@ -278,10 +337,10 @@ impl VanillaMinecraftInstaller {
     async fn install_libraries(
         &self,
         metadata: &VersionMetadata,
+        mut requests: Vec<DownloadRequest>,
         cancellation: &CancellationToken,
-    ) -> Result<(Vec<PathBuf>, Vec<(PathBuf, Vec<String>)>)> {
+    ) -> Result<InstalledLibraries> {
         let context = RuleContext::current();
-        let mut requests = Vec::new();
         let mut classpath = Vec::new();
         let mut natives = Vec::new();
         for library in &metadata.libraries {
@@ -330,7 +389,37 @@ impl VanillaMinecraftInstaller {
             }
         }
         self.download_many(requests, cancellation).await?;
-        Ok((classpath, natives))
+        Ok(InstalledLibraries { classpath, natives })
+    }
+
+    async fn install_files(
+        &self,
+        metadata: &VersionMetadata,
+        verification: AssetVerification,
+        core: Vec<DownloadRequest>,
+        cancellation: &CancellationToken,
+    ) -> Result<((String, Option<PathBuf>, bool), InstalledLibraries)> {
+        if verification == AssetVerification::ReuseVerified && self.parallel_downloads > 1 {
+            // Reserve one slot for the index. Hash the client and libraries
+            // while checking resource metadata. Keep writes to the receipt and
+            // legacy directories out of the cancellable join.
+            let mut worker = self.clone();
+            worker.parallel_downloads -= 1;
+            let (plan, libraries) = tokio::try_join!(
+                self.prepare_assets(metadata, verification, cancellation),
+                worker.install_libraries(metadata, core, cancellation),
+            )?;
+            return Ok((self.install_assets(plan, cancellation).await?, libraries));
+        }
+        let plan = self
+            .prepare_assets(metadata, verification, cancellation)
+            .await?;
+        let assets = self.install_assets(plan, cancellation).await?;
+        let libraries = self
+            .install_libraries(metadata, Vec::new(), cancellation)
+            .await?;
+        self.download_many(core, cancellation).await?;
+        Ok((assets, libraries))
     }
 }
 
@@ -339,6 +428,7 @@ impl MinecraftInstaller for VanillaMinecraftInstaller {
     async fn install(
         &self,
         version_id: &str,
+        assets: AssetVerification,
         cancellation: CancellationToken,
     ) -> Result<MinecraftInstallation> {
         let (metadata, metadata_path) = self.load_metadata(version_id, &cancellation).await?;
@@ -353,11 +443,6 @@ impl MinecraftInstaller for VanillaMinecraftInstaller {
                 })?;
         let version_directory = self.directories.versions.join(version_id);
         let client_jar = version_directory.join(format!("{version_id}.jar"));
-        let (asset_index_name, legacy_assets_directory, map_legacy_assets_to_resources) =
-            self.install_assets(&metadata, &cancellation).await?;
-        let (mut libraries, native_archives) =
-            self.install_libraries(&metadata, &cancellation).await?;
-
         let mut core_requests = vec![artifact_request(client, client_jar.clone())];
         let logging_config = metadata.logging.as_ref().map(|logging| {
             let path = self
@@ -378,7 +463,15 @@ impl MinecraftInstaller for VanillaMinecraftInstaller {
             });
             path
         });
-        self.download_many(core_requests, &cancellation).await?;
+        let (
+            (asset_index_name, legacy_assets_directory, map_legacy_assets_to_resources),
+            InstalledLibraries {
+                classpath: mut libraries,
+                natives: native_archives,
+            },
+        ) = self
+            .install_files(&metadata, assets, core_requests, &cancellation)
+            .await?;
 
         let natives_directory = version_directory.join("natives");
         if !native_archives.is_empty() {
@@ -585,6 +678,145 @@ mod tests {
 
         fn plan(&self, files: usize) {
             *self.planned.lock().unwrap() += files;
+        }
+    }
+
+    #[tokio::test]
+    async fn repair_always_checks_the_index_and_all_assets_even_on_a_cache_hit() {
+        let temp = tempfile::tempdir().unwrap();
+        let directories = MinecraftDirectories::from_minecraft_root(temp.path());
+        let index = directories.assets.join("indexes/test.json");
+        let object = directories.assets.join("objects/aa").join("a".repeat(40));
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(object.parent().unwrap()).unwrap();
+        std::fs::write(&object, b"data").unwrap();
+        std::fs::write(
+            &index,
+            serde_json::json!({
+                "objects": {
+                    "test": {"hash": "a".repeat(40), "size": 4},
+                    "alias": {"hash": "a".repeat(40), "size": 4}
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let metadata: VersionMetadata = serde_json::from_value(serde_json::json!({
+            "id": "test", "mainClass": "Main", "assets": "test",
+            "assetIndex": { "sha1": "b".repeat(40), "url": "https://example.org/index", "size": 10 }
+        }))
+        .unwrap();
+        let downloads = Arc::new(RecordedDownloads::default());
+        let installer = VanillaMinecraftInstaller::new(
+            Arc::new(NoMetadata),
+            downloads.clone(),
+            Arc::new(NoExtraction),
+            directories,
+        );
+        let token = CancellationToken::new();
+        for (mode, count) in [
+            (AssetVerification::ReuseVerified, 2),
+            (AssetVerification::ReuseVerified, 1),
+            (AssetVerification::Full, 2),
+        ] {
+            installer
+                .install_files(&metadata, mode, Vec::new(), &token)
+                .await
+                .unwrap();
+            let paths = std::mem::take(&mut *downloads.destinations.lock().unwrap());
+            assert_eq!(paths[0], index);
+            assert_eq!(paths.len(), count);
+            if count == 2 {
+                assert_eq!(paths[1], object);
+            }
+        }
+        std::fs::remove_file(&object).unwrap();
+        installer
+            .install_files(
+                &metadata,
+                AssetVerification::ReuseVerified,
+                Vec::new(),
+                &token,
+            )
+            .await
+            .unwrap();
+        assert_eq!(*downloads.destinations.lock().unwrap(), vec![index, object]);
+    }
+
+    #[tokio::test]
+    async fn overlapping_index_and_code_verification_obeys_the_download_limit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Metered {
+            active: AtomicUsize,
+            peak: AtomicUsize,
+            done: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl DownloadManager for Metered {
+            async fn download(
+                &self,
+                request: &DownloadRequest,
+                _: CancellationToken,
+            ) -> Result<PathBuf> {
+                let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(active, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                self.done.fetch_add(1, Ordering::SeqCst);
+                Ok(request.destination.clone())
+            }
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let directories = MinecraftDirectories::from_minecraft_root(temp.path());
+        let index = directories.assets.join("indexes/test.json");
+        std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, r#"{"objects":{}}"#).unwrap();
+        let metadata: VersionMetadata = serde_json::from_value(serde_json::json!({
+            "id": "test", "mainClass": "Main", "assets": "test",
+            "assetIndex": { "sha1": "b".repeat(40), "url": "https://example.org/index", "size": 10 },
+            "libraries": [{
+                "name": "a:library:1", "downloads": {"artifact": {
+                    "path": "a/library/1/library.jar", "sha1": "c".repeat(40),
+                    "url": "https://example.org/library.jar", "size": 16
+                }}
+            }]
+        })).unwrap();
+        for limit in [1, 2, 4] {
+            let downloads = Arc::new(Metered::default());
+            let mut installer = VanillaMinecraftInstaller::new(
+                Arc::new(NoMetadata),
+                downloads.clone(),
+                Arc::new(NoExtraction),
+                directories.clone(),
+            );
+            installer.parallel_downloads = limit;
+            let core = (0..5)
+                .map(|id| {
+                    artifact_request(
+                        metadata.asset_index.as_ref().unwrap(),
+                        temp.path().join(format!("client-{id}.jar")),
+                    )
+                })
+                .collect();
+            let (_, files) = installer
+                .install_files(
+                    &metadata,
+                    AssetVerification::ReuseVerified,
+                    core,
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                files.classpath,
+                vec![directories.libraries.join("a/library/1/library.jar")]
+            );
+            assert_eq!(downloads.peak.load(Ordering::SeqCst), limit);
+            assert_eq!(downloads.done.load(Ordering::SeqCst), 7);
         }
     }
 

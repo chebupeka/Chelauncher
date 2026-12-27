@@ -1,6 +1,7 @@
 loom {
     forge {
         mixinConfig "chelauncher_menu.mixins.json"
+        mixinConfig "chelauncher_menu.forge.mixins.json"
     }
 }
 

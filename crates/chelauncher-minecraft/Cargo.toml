@@ -12,10 +12,12 @@ chelauncher-core = { path = "../chelauncher-core" }
 chelauncher-domain = { path = "../chelauncher-domain" }
 chelauncher-platform = { path = "../chelauncher-platform" }
 futures-util.workspace = true
+hex.workspace = true
 reqwest.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

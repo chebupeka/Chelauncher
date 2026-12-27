@@ -19,7 +19,7 @@ use zip::ZipArchive;
 
 use super::{manage::DISABLED_SUFFIX, mod_versions::Constraint};
 
-const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 /// Bigger nested JARs are native libraries, never mods others depend on.
 const MAX_NESTED_JAR_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_NESTING: usize = 2;
@@ -164,24 +164,47 @@ pub(super) fn read_jar(path: &Path, loader: LoaderType) -> Option<JarMetadata> {
     let file = std::fs::File::open(path).ok()?;
     let metadata = ZipArchive::new(std::io::BufReader::new(file))
         .ok()
-        .and_then(|mut archive| parse_archive(&mut archive, loader, 0));
+        .and_then(|mut archive| parse_archive(&mut archive, loader, 0, Side::Client));
     if metadata.is_none() {
         tracing::debug!(path = %path.display(), "mod file has no readable loader metadata");
     }
     metadata
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Client,
+    Server,
+}
+impl Side {
+    fn excluded(self) -> &'static str {
+        match self {
+            Self::Client => "server",
+            Self::Server => "client",
+        }
+    }
+}
+/// Keep the same version/range checks on both sides, including mods inside nested JARs.
+pub(super) fn server_jar(path: &Path, loader: LoaderType) -> Option<JarMetadata> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut archive = ZipArchive::new(std::io::BufReader::new(file)).ok()?;
+    parse_archive(&mut archive, loader, 0, Side::Server)
+}
+
 fn parse_archive<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     loader: LoaderType,
     depth: usize,
+    side: Side,
 ) -> Option<JarMetadata> {
     match loader {
-        LoaderType::Fabric => fabric(archive, loader, depth),
-        LoaderType::Quilt => quilt(archive, depth).or_else(|| fabric(archive, loader, depth)),
-        LoaderType::Forge => forge(archive, "META-INF/mods.toml", loader, depth),
-        LoaderType::NeoForge => forge(archive, "META-INF/neoforge.mods.toml", loader, depth)
-            .or_else(|| forge(archive, "META-INF/mods.toml", loader, depth)),
+        LoaderType::Fabric => fabric(archive, loader, depth, side),
+        LoaderType::Quilt => {
+            quilt(archive, depth, side).or_else(|| fabric(archive, loader, depth, side))
+        }
+        LoaderType::Forge => forge(archive, "META-INF/mods.toml", loader, depth, side),
+        LoaderType::NeoForge => forge(archive, "META-INF/neoforge.mods.toml", loader, depth, side)
+            .or_else(|| forge(archive, "META-INF/mods.toml", loader, depth, side)),
         LoaderType::Vanilla => None,
     }
 }
@@ -190,11 +213,12 @@ fn fabric<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     loader: LoaderType,
     depth: usize,
+    side: Side,
 ) -> Option<JarMetadata> {
     let json = read_json(archive, "fabric.mod.json")?;
-    // Schema 0 predates Fabric Loader 0.4 and has another shape; server-only mods never load.
+    // Schema 0 predates Fabric Loader 0.4 and has another shape; ignore metadata for the opposite side.
     if json.get("schemaVersion").and_then(Value::as_u64) != Some(1)
-        || json.get("environment").and_then(Value::as_str) == Some("server")
+        || json.get("environment").and_then(Value::as_str) == Some(side.excluded())
     {
         return None;
     }
@@ -236,7 +260,7 @@ fn fabric<R: Read + Seek>(
         .flatten()
         .filter_map(|jar| jar.get("file")?.as_str().map(str::to_owned))
         .collect::<Vec<_>>();
-    add_nested(archive, &nested, loader, depth, &mut metadata);
+    add_nested(archive, &nested, loader, depth, side, &mut metadata);
     Some(metadata)
 }
 
@@ -253,12 +277,20 @@ fn fabric_constraint(value: &Value) -> Option<Constraint> {
     }
 }
 
-fn quilt<R: Read + Seek>(archive: &mut ZipArchive<R>, depth: usize) -> Option<JarMetadata> {
+fn quilt<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    depth: usize,
+    side: Side,
+) -> Option<JarMetadata> {
     let json = read_json(archive, "quilt.mod.json")?;
     if json
         .pointer("/minecraft/environment")
         .and_then(Value::as_str)
-        == Some("dedicated_server")
+        == Some(if side == Side::Client {
+            "dedicated_server"
+        } else {
+            "client"
+        })
     {
         return None;
     }
@@ -302,7 +334,14 @@ fn quilt<R: Read + Seek>(archive: &mut ZipArchive<R>, depth: usize) -> Option<Ja
     let nested = strings(loader.get("jars"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    add_nested(archive, &nested, LoaderType::Quilt, depth, &mut metadata);
+    add_nested(
+        archive,
+        &nested,
+        LoaderType::Quilt,
+        depth,
+        side,
+        &mut metadata,
+    );
     Some(metadata)
 }
 
@@ -363,6 +402,7 @@ fn forge<R: Read + Seek>(
     entry: &str,
     loader: LoaderType,
     depth: usize,
+    side: Side,
 ) -> Option<JarMetadata> {
     let bytes = read_entry(archive, entry, MAX_METADATA_BYTES)?;
     let table = String::from_utf8(bytes)
@@ -403,7 +443,7 @@ fn forge<R: Read + Seek>(
             .and_then(|dependencies| dependencies.get(&item.id))
             .and_then(toml::Value::as_array);
         for dependency in dependencies.into_iter().flatten() {
-            if let Some(requirement) = forge_requirement(dependency, required_by_default) {
+            if let Some(requirement) = forge_requirement(dependency, required_by_default, side) {
                 metadata.requirements.push(requirement);
             }
         }
@@ -424,16 +464,20 @@ fn forge<R: Read + Seek>(
         .filter(|name| name.starts_with("META-INF/jarjar/") && is_jar(name))
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    add_nested(archive, &nested, loader, depth, &mut metadata);
+    add_nested(archive, &nested, loader, depth, side, &mut metadata);
     Some(metadata)
 }
 
-fn forge_requirement(dependency: &toml::Value, required_by_default: bool) -> Option<Requirement> {
-    // A dependency the client never loads cannot stop the game from starting.
+fn forge_requirement(
+    dependency: &toml::Value,
+    required_by_default: bool,
+    side: Side,
+) -> Option<Requirement> {
+    // Ignore dependencies that only load on the other physical side.
     if dependency
         .get("side")
         .and_then(toml::Value::as_str)
-        .is_some_and(|side| side.eq_ignore_ascii_case("server"))
+        .is_some_and(|value| value.eq_ignore_ascii_case(side.excluded()))
     {
         return None;
     }
@@ -465,6 +509,7 @@ fn add_nested<R: Read + Seek>(
     paths: &[String],
     loader: LoaderType,
     depth: usize,
+    side: Side,
     metadata: &mut JarMetadata,
 ) {
     if depth >= MAX_NESTING {
@@ -477,14 +522,14 @@ fn add_nested<R: Read + Seek>(
         let Ok(mut inner) = ZipArchive::new(Cursor::new(bytes)) else {
             continue;
         };
-        if let Some(nested) = parse_archive(&mut inner, loader, depth + 1) {
+        if let Some(nested) = parse_archive(&mut inner, loader, depth + 1, side) {
             metadata.bundled.extend(nested.mods);
             metadata.bundled.extend(nested.bundled);
         }
     }
 }
 
-fn read_entry<R: Read + Seek>(
+pub(super) fn read_entry<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
     limit: u64,
@@ -498,7 +543,7 @@ fn read_entry<R: Read + Seek>(
     Some(bytes)
 }
 
-fn read_json<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Option<Value> {
+pub(super) fn read_json<R: Read + Seek>(archive: &mut ZipArchive<R>, name: &str) -> Option<Value> {
     let bytes = read_entry(archive, name, MAX_METADATA_BYTES)?;
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     serde_json::from_slice(bytes).ok().or_else(|| {
@@ -763,6 +808,16 @@ fn add_presences(
 }
 
 /// The game and the loader as the mods see them; `None` versions are never judged.
+pub(super) fn builtin_ids(
+    loader: &LoaderSpec,
+    minecraft_version: &str,
+) -> std::collections::HashSet<&'static str> {
+    builtins(loader, minecraft_version)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
 fn builtins(loader: &LoaderSpec, minecraft_version: &str) -> Vec<(&'static str, Presence)> {
     let presence = |label: &str, version: Option<&str>| Presence {
         label: label.to_owned(),

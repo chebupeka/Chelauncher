@@ -15,13 +15,21 @@ subprojects {
         silentMojangMappingsLicense()
         mixin.defaultRefmapName = "chelauncher_menu.refmap.json"
         runs {
-            // Shows every theme, saves a screenshot of each to run/screenshots and quits.
+            // Shows every theme, saves a screenshot of each to build/tour/screenshots and quits.
             tour {
                 inherit client
                 // Forge picks its launch target from this, which inherit does not copy.
                 client()
                 configName = "Menu tour"
                 vmArg "-Dchelauncher.menu.tour=true"
+                for (String key : ["Start", "Count", "Frames", "Inputs", "Stress", "Hidden", "Fps", "Recording"]) {
+                    if (project.hasProperty("tour" + key)) {
+                        vmArg "-Dchelauncher.menu." + key.toLowerCase() + "=" + project.property("tour" + key)
+                    }
+                }
+                runDir = "build/tour"
+                programArgs "--width", (project.findProperty("tourWidth") ?: "1600"),
+                            "--height", (project.findProperty("tourHeight") ?: "900")
             }
         }
     }
@@ -42,9 +50,27 @@ subprojects {
     }
 
     processResources {
+        exclude "assets/chelauncher_menu/textures/gui/theme/**"
         inputs.property "version", project.version
         filesMatching(["fabric.mod.json", "META-INF/mods.toml"]) {
             expand version: project.version
         }
+    }
+
+    tasks.matching { it.name == "runTour" }.configureEach {
+        doFirst {
+            def dir = project.file("build/tour")
+            dir.mkdirs()
+            new File(dir, "options.txt").text = [
+                "onboardAccessibility:false", "tutorialStep:none", "lang:" + (project.findProperty("tourLang") ?: "ru_ru"),
+                "guiScale:" + (project.findProperty("tourScale") ?: "3"), "fullscreen:false",
+                "soundCategory_master:0.0", "soundCategory_music:0.0", "maxFps:60"
+            ].join("\n") + "\n"
+        }
+    }
+
+    tasks.withType(AbstractArchiveTask).configureEach {
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
     }
 }

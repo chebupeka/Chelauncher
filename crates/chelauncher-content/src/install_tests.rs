@@ -10,7 +10,14 @@ use chelauncher_storage::SqliteStore;
 use std::{
     collections::HashMap,
     io::{Cursor, Write},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
 };
+
+#[path = "dependency_install_tests.rs"]
+mod dependency_install;
+#[path = "feature_tests.rs"]
+mod features;
 
 struct TestLoader;
 #[async_trait]
@@ -232,6 +239,29 @@ async fn installs_required_dependency_before_root_and_persists_tracking() {
 }
 
 #[tokio::test]
+async fn manifest_locks_are_shared_by_clones_and_isolated_by_instance() {
+    use futures_util::FutureExt;
+    let (_temp, _store, installer) = fixture(vec![], false).await;
+    let other = installer.clone();
+    let id = Uuid::new_v4();
+    let first = installer.lock_manifest(id).await;
+    let mut queued = Box::pin(other.lock_manifest(id));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    // Acquiring and releasing other locks must not split the original queue.
+    assert!(other.lock_manifest(Uuid::new_v4()).now_or_never().is_some());
+    drop(first);
+    let second = queued.now_or_never().unwrap();
+    assert!(installer.lock_manifest(id).now_or_never().is_none());
+    drop(second);
+
+    for _ in 0..50 {
+        drop(installer.lock_manifest(Uuid::new_v4()).await);
+    }
+    let _last = other.lock_manifest(id).await;
+    assert_eq!(installer.manifest_locks.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn parallel_installs_share_dependency_without_losing_mods() {
     let (temp, store, installer) = fixture(vec![], false).await;
     let instance = seed_instance();
@@ -312,6 +342,193 @@ async fn download_failure_leaves_instance_and_mods_unchanged() {
         std::fs::read_dir(temp.path().join("temp")).unwrap().count(),
         0
     );
+}
+
+// Hold each request until the test injects a failure or cancels an install.
+// The counters make the checks independent of network speed and scheduling.
+struct BlockedDownloads {
+    started: tokio::sync::Semaphore,
+    fail: tokio::sync::Notify,
+    exited: AtomicUsize,
+}
+
+#[async_trait]
+impl DownloadManager for BlockedDownloads {
+    async fn download(&self, _: &DownloadRequest, token: CancellationToken) -> Result<PathBuf> {
+        self.started.add_permits(1);
+        let error = tokio::select! {
+            () = token.cancelled() => DomainError::Conflict("cancelled".into()),
+            () = self.fail.notified() => DomainError::Io("disk full".into()),
+        };
+        self.exited.fetch_add(1, Ordering::SeqCst);
+        Err(error)
+    }
+}
+
+async fn batch_fixture() -> (Arc<dyn ContentSource>, Vec<ContentFile>) {
+    let data = (1..=TOTAL_MOD_DOWNLOADS + 2)
+        .map(|index| raw_file(1, index as u64, &format!("file-{index}.jar")))
+        .collect::<Vec<_>>();
+    let (_api, provider) = mock_api(HashMap::from([(
+        "/v1/mods/1/files".into(),
+        serde_json::json!({ "data": data, "pagination": { "totalCount": data.len() } }),
+    )]));
+    let files = provider
+        .files("1", None, None, CancellationToken::new())
+        .await
+        .unwrap();
+    (provider, files)
+}
+
+#[tokio::test]
+async fn parallel_file_downloads_drain_writers_and_stop_queuing_on_error() {
+    let (temp, _store, mut installer) = fixture(vec![], false).await;
+    let (source, files) = batch_fixture().await;
+    let providers = [source];
+    let blocked = Arc::new(BlockedDownloads {
+        started: tokio::sync::Semaphore::new(0),
+        fail: tokio::sync::Notify::new(),
+        exited: AtomicUsize::new(0),
+    });
+    installer.downloads = blocked.clone();
+    let token = CancellationToken::new();
+    let destination = temp.path().join("first");
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            installer.download_files(&providers, &files, &destination, token.clone()),
+            async {
+                blocked
+                    .started
+                    .acquire_many(u32::try_from(PARALLEL_MOD_DOWNLOADS).unwrap())
+                    .await
+                    .unwrap()
+                    .forget();
+                blocked.fail.notify_one();
+            }
+        )
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(DomainError::Io(reason)) if reason == "disk full"));
+    assert!(!token.is_cancelled());
+    assert_eq!(
+        blocked.exited.load(Ordering::SeqCst),
+        PARALLEL_MOD_DOWNLOADS
+    );
+    assert_eq!(blocked.started.available_permits(), 0);
+
+    // Two batches can run together, with a shared cap. Cancelling the parent
+    // stops the active transfers and any requests waiting for a shared slot.
+    let other = temp.path().join("other");
+    let (a, b, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            installer.download_files(&providers, &files, &destination, token.clone()),
+            installer.download_files(&providers, &files, &other, token.clone()),
+            async {
+                blocked
+                    .started
+                    .acquire_many(u32::try_from(TOTAL_MOD_DOWNLOADS).unwrap())
+                    .await
+                    .unwrap()
+                    .forget();
+                token.cancel();
+            }
+        )
+    })
+    .await
+    .unwrap();
+    assert!(a.is_err() && b.is_err());
+    assert_eq!(
+        blocked.exited.load(Ordering::SeqCst),
+        PARALLEL_MOD_DOWNLOADS + TOTAL_MOD_DOWNLOADS
+    );
+    assert_eq!(
+        installer.download_slots.available_permits(),
+        TOTAL_MOD_DOWNLOADS
+    );
+}
+
+#[tokio::test]
+async fn batch_preflight_rejects_late_collisions_before_any_writes() {
+    let (temp, _store, installer) = fixture(vec![], false).await;
+    let (source, mut files) = batch_fixture().await;
+    let providers = [source];
+    let destination = temp.path().join("mods");
+    let first = destination.join(&files[0].filename);
+    let duplicate = files[0].filename.to_uppercase();
+    let last = files.len() - 1;
+    files[last].filename = duplicate;
+    assert!(matches!(
+        installer
+            .download_files(&providers, &files, &destination, CancellationToken::new())
+            .await,
+        Err(DomainError::Conflict(_))
+    ));
+    assert!(!first.exists());
+
+    files[last].filename = "bundled.jar".into();
+    tokio::fs::create_dir_all(&destination).await.unwrap();
+    let original = destination.join("bundled.jar");
+    tokio::fs::write(&original, b"preserve").await.unwrap();
+    assert!(matches!(
+        installer
+            .download_files(&providers, &files, &destination, CancellationToken::new())
+            .await,
+        Err(DomainError::Conflict(_))
+    ));
+    assert!(!first.exists());
+    assert_eq!(tokio::fs::read(original).await.unwrap(), b"preserve");
+}
+
+#[tokio::test]
+async fn pack_file_lookup_preserves_manifest_order_and_rejects_a_missing_pin() {
+    let ids = [12, 4, 17, 7, 9, 8, 2, 1, 21];
+    let mut routes = HashMap::new();
+    let mut manifest: PackManifest = serde_json::from_value(serde_json::json!({
+        "manifestType": "minecraftModpack", "manifestVersion": 1,
+        "minecraft": { "version": "1.20.1" }, "files": [], "overrides": "overrides"
+    }))
+    .unwrap();
+    for id in ids {
+        manifest.files.push(PackFile {
+            project_id: id,
+            file_id: id * 10,
+            required: true,
+        });
+        routes.insert(
+            format!("/v1/mods/{id}/files/{}", id * 10),
+            serde_json::json!({
+                "data": raw_file(id, id * 10, &format!("file-{id}.jar"))
+            }),
+        );
+    }
+    routes.insert("/v1/mods".into(), project_summaries(&[]));
+    manifest.files.push(PackFile {
+        project_id: 3,
+        file_id: 30,
+        required: false,
+    });
+    let (api, provider) = mock_api(routes);
+    let token = CancellationToken::new();
+    let (mods, _, _) = pack_files(&provider, &manifest, &token).await.unwrap();
+    assert_eq!(
+        mods.into_iter()
+            .map(|file| file.project_id)
+            .collect::<Vec<_>>(),
+        ids.map(|id| id.to_string())
+    );
+    assert!(api.requests("/v1/mods/3/files/30").is_empty());
+    manifest.files.last_mut().unwrap().required = true;
+    assert!(matches!(
+        pack_files(&provider, &manifest, &token).await,
+        Err(DomainError::NotFound { .. })
+    ));
+    token.cancel();
+    assert!(matches!(
+        pack_files(&provider, &manifest, &token).await,
+        Err(DomainError::Conflict(_))
+    ));
+    assert_eq!(api.requests("/v1/mods/3/files/30").len(), 1);
 }
 
 #[tokio::test]
@@ -1033,6 +1250,127 @@ async fn update_replaces_outdated_files() {
 }
 
 #[tokio::test]
+async fn update_rolls_back_old_files_when_a_new_dependency_would_overwrite_a_manual_mod() {
+    let (temp, store, installer, instance) = installed_root().await;
+    let mods = temp.path().join("instances/Test/minecraft/mods");
+    tokio::fs::write(mods.join("root.jar"), b"original")
+        .await
+        .unwrap();
+    tokio::fs::write(mods.join("extra.jar"), b"manual")
+        .await
+        .unwrap();
+    let mut routes = mod_routes();
+    let mut newer = raw_file(1, 11, "root-2.jar");
+    newer["dependencies"] = serde_json::json!([{ "modId": 3, "relationType": 3 }]);
+    routes.insert(
+        "/v1/mods/1/files".into(),
+        serde_json::json!({
+            "data": [newer], "pagination": { "totalCount": 1 }
+        }),
+    );
+    routes.insert(
+        "/v1/mods/3".into(),
+        serde_json::json!({
+            "data": { "id": 3, "name": "Extra", "summary": "", "classId": 6 }
+        }),
+    );
+    routes.insert(
+        "/v1/mods/3/files".into(),
+        serde_json::json!({
+            "data": [raw_file(3, 30, "extra.jar")], "pagination": { "totalCount": 1 }
+        }),
+    );
+    let (_api, _, sources) = mock_sources(routes);
+    assert!(matches!(
+        installer
+            .update_mods(&sources, instance.id, CancellationToken::new())
+            .await,
+        Err(DomainError::Conflict(_))
+    ));
+    assert_eq!(
+        tokio::fs::read(mods.join("root.jar")).await.unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        tokio::fs::read(mods.join("extra.jar")).await.unwrap(),
+        b"manual"
+    );
+    assert!(!mods.join("root-2.jar").exists());
+    assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 3);
+    assert_eq!(store.get(instance.id).await.unwrap().unwrap(), instance);
+}
+
+#[tokio::test]
+async fn failed_manifest_save_restores_every_updated_jar_including_disabled_mods() {
+    let (temp, store, installer, instance) = installed_root().await;
+    let instance = installer
+        .set_mod_enabled(instance.id, mod_id(&instance, 1), false)
+        .await
+        .unwrap();
+    let base = temp.path().join("instances/Test");
+    let mods = base.join("minecraft/mods");
+    tokio::fs::write(mods.join("root.jar.disabled"), b"old root")
+        .await
+        .unwrap();
+    tokio::fs::write(mods.join("dep.jar"), b"old dep")
+        .await
+        .unwrap();
+    let mut routes = mod_routes();
+    let mut newer = raw_file(1, 11, "root.jar");
+    newer["dependencies"] = serde_json::json!([{ "modId": 2, "relationType": 3 }]);
+    routes.insert(
+        "/v1/mods/1/files".into(),
+        serde_json::json!({
+            "data": [newer], "pagination": { "totalCount": 1 }
+        }),
+    );
+    routes.insert(
+        "/v1/mods/2/files".into(),
+        serde_json::json!({
+            "data": [raw_file(2, 21, "dep-2.jar")], "pagination": { "totalCount": 1 }
+        }),
+    );
+    let (_api, _, sources) = mock_sources(routes);
+    // Reads still work through the index. Saving needs the original manifest.
+    let manifest = base.join("instance.json");
+    let hidden = base.join("instance.saved");
+    tokio::fs::rename(&manifest, &hidden).await.unwrap();
+    assert!(matches!(
+        installer
+            .update_mods(&sources, instance.id, CancellationToken::new())
+            .await,
+        Err(DomainError::Io(_))
+    ));
+    assert_eq!(
+        tokio::fs::read(mods.join("root.jar.disabled"))
+            .await
+            .unwrap(),
+        b"old root"
+    );
+    assert_eq!(
+        tokio::fs::read(mods.join("dep.jar")).await.unwrap(),
+        b"old dep"
+    );
+    assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 2);
+    assert_eq!(store.get(instance.id).await.unwrap().unwrap(), instance);
+
+    tokio::fs::rename(&hidden, &manifest).await.unwrap();
+    let report = installer
+        .update_mods(&sources, instance.id, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(report.updated, 2);
+    assert!(mods.join("dep-2.jar").exists());
+    assert_eq!(
+        tokio::fs::read(mods.join("root.jar.disabled"))
+            .await
+            .unwrap(),
+        b"jar"
+    );
+    assert_eq!(std::fs::read_dir(&mods).unwrap().count(), 2);
+}
+
+#[tokio::test]
 async fn dependency_missing_on_curseforge_comes_from_modrinth() {
     let (temp, store, installer) = fixture(vec![], false).await;
     let instance = seed_instance();
@@ -1451,6 +1789,279 @@ fn boost_jar(json: &serde_json::Value) -> Vec<u8> {
     zip.finish().unwrap().into_inner()
 }
 
+#[tokio::test]
+async fn boost_respects_switched_off_and_manual_jars_before_contacting_the_catalog() {
+    let (temp, store, installer) = fixture(vec![], false).await;
+    let instance = seed_instance();
+    store.create_atomic(&instance).await.unwrap();
+    let mods = temp.path().join("instances/Test/minecraft/mods");
+    tokio::fs::create_dir_all(&mods).await.unwrap();
+    for (file, id) in [
+        ("custom.jar", "sodium"),
+        ("light.jar", "starlight"),
+        ("paused.jar.disabled", "lithium"),
+    ] {
+        let jar = boost_jar(&serde_json::json!({ "schemaVersion": 1, "id": id, "version": "1.0" }));
+        tokio::fs::write(mods.join(file), jar).await.unwrap();
+    }
+    let (api, _, sources) = mock_sources(HashMap::new());
+    let options = BoostOptions {
+        engine: RenderEngine::Auto,
+        extras: vec!["scalablelux".into()],
+    };
+    let report = installer
+        .install_fps_boost(&sources, instance.id, &options, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(report.already_present, ["Sodium"]);
+    assert_eq!(
+        report.skipped,
+        [
+            "Lithium (выключен в сборке)",
+            "ScalableLux (уже включён Starlight)"
+        ]
+    );
+    assert!(report.installed.is_empty());
+    for slug in ["sodium", "lithium", "scalablelux", "starlight"] {
+        assert!(api.requests(&format!("/mr/project/{slug}")).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn boost_does_not_change_a_conflicting_or_cancelled_instance() {
+    let (temp, store, installer) = fixture(vec![], false).await;
+    let instance = seed_instance();
+    store.create_atomic(&instance).await.unwrap();
+    let (api, _, sources) = mock_sources(vulkan_switch_routes());
+    let options = BoostOptions::default();
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert!(
+        installer
+            .install_fps_boost(&sources, instance.id, &options, cancelled)
+            .await
+            .is_err()
+    );
+    let mods = temp.path().join("instances/Test/minecraft/mods");
+    tokio::fs::create_dir_all(&mods).await.unwrap();
+    for id in ["sodium", "vulkanmod"] {
+        let jar = boost_jar(&serde_json::json!({ "schemaVersion": 1, "id": id, "version": "1.0" }));
+        tokio::fs::write(mods.join(format!("{id}.jar")), jar)
+            .await
+            .unwrap();
+    }
+    let error = installer
+        .install_fps_boost(&sources, instance.id, &options, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, DomainError::Conflict(reason)
+        if reason.contains("Sodium") && reason.contains("VulkanMod")));
+    assert!(api.requests("/mr/project/sodium").is_empty());
+    assert!(api.requests("/mr/project/lithium").is_empty());
+    assert!(
+        !store
+            .get(instance.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .overrides
+            .performance_flags
+    );
+}
+
+#[tokio::test]
+async fn boost_disabled_core_is_not_reported_as_active_or_replaced() {
+    let (temp, store, installer) = fixture(vec![], false).await;
+    let instance = seed_instance();
+    store.create_atomic(&instance).await.unwrap();
+    let (api, _, sources) = mock_sources(vulkan_switch_routes());
+    add_from_modrinth(&installer, &sources, instance.id, "sodium").await;
+    let saved = store.get(instance.id).await.unwrap().unwrap();
+    installer
+        .set_mod_enabled(instance.id, saved.managed_mods[0].id, false)
+        .await
+        .unwrap();
+    let report = installer
+        .install_fps_boost(
+            &sources,
+            instance.id,
+            &BoostOptions {
+                engine: RenderEngine::Auto,
+                extras: vec!["engine-extra".into()],
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.engine, None);
+    assert!(report.already_present.is_empty());
+    assert!(report.skipped[0].contains("Sodium"));
+    assert!(api.requests("/mr/project/sodium-extra").is_empty());
+    assert!(!report.instance.overrides.performance_flags);
+    assert!(
+        temp.path()
+            .join("instances/Test/minecraft/mods/sodium.jar.disabled")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn boost_missing_core_and_extras_do_not_change_jvm_settings() {
+    let (_temp, store, installer) = fixture(vec![], false).await;
+    let instance = seed_instance();
+    store.create_atomic(&instance).await.unwrap();
+    let (api, _, sources) = mock_sources(HashMap::new());
+    let report = installer
+        .install_fps_boost(
+            &sources,
+            instance.id,
+            &BoostOptions {
+                engine: RenderEngine::Auto,
+                extras: vec!["engine-extra".into()],
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.engine, None);
+    assert_eq!(report.skipped, ["Настройки рендера (нужно выбранное ядро)"]);
+    assert!(report.unavailable.contains(&"Sodium".to_owned()));
+    assert!(api.requests("/mr/project/sodium-extra").is_empty());
+    assert!(!report.instance.overrides.performance_flags);
+}
+
+#[tokio::test]
+async fn boost_vulkan_refuses_iris_without_an_explicit_breaks_entry() {
+    let (temp, store, installer) = fixture(vec![], false).await;
+    let instance = seed_instance();
+    store.create_atomic(&instance).await.unwrap();
+    let mods = temp.path().join("instances/Test/minecraft/mods");
+    tokio::fs::create_dir_all(&mods).await.unwrap();
+    let iris =
+        boost_jar(&serde_json::json!({ "schemaVersion": 1, "id": "iris", "version": "1.0" }));
+    tokio::fs::write(mods.join("shaders.jar"), iris)
+        .await
+        .unwrap();
+    let (api, _, sources) = mock_sources(vulkan_switch_routes());
+    let report = installer
+        .install_fps_boost(
+            &sources,
+            instance.id,
+            &BoostOptions {
+                engine: RenderEngine::Vulkan,
+                extras: vec!["dynamic-fps".into()],
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.engine, None);
+    assert_eq!(report.failed, ["VulkanMod: сначала удалите: Iris"]);
+    assert!(api.requests("/mr/project/dynamic-fps").is_empty());
+    assert!(report.installed.is_empty());
+    assert!(!report.instance.overrides.performance_flags);
+}
+
+#[tokio::test]
+async fn boost_vulkan_extra_requires_fabric_api_even_if_not_listed_online() {
+    let (_temp, store, installer) = fixture(vec![], false).await;
+    let instance = seed_instance();
+    store.create_atomic(&instance).await.unwrap();
+    let mut routes = vulkan_switch_routes();
+    routes.extend(modrinth_mod(
+        "gglzOxJ8",
+        "vulkanmod-extra",
+        "VulkanMod Extra",
+        "extra.jar",
+    ));
+    routes.extend(modrinth_mod(
+        "P7dR8mSH",
+        "fabric-api",
+        "Fabric API",
+        "fabric-api.jar",
+    ));
+    let (_api, _, sources) = mock_sources(routes);
+    let report = installer
+        .install_fps_boost(
+            &sources,
+            instance.id,
+            &BoostOptions {
+                engine: RenderEngine::Vulkan,
+                extras: vec!["engine-extra".into()],
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.installed, ["VulkanMod", "VulkanMod Extra"]);
+    let api = boost_record(&report.instance, "P7dR8mSH");
+    assert_eq!(
+        boost_record(&report.instance, "gglzOxJ8").required_dependencies,
+        [api.id]
+    );
+    assert!(!api.manually_installed);
+}
+
+#[tokio::test]
+async fn boost_sodium_extra_tries_the_sixth_compatible_build_using_one_catalog_response() {
+    let sodium = boost_jar(&serde_json::json!({
+        "schemaVersion": 1, "id": "sodium", "version": "0.8.12"
+    }));
+    let mut files = HashMap::from([("sodium.jar", sodium)]);
+    let mut versions = Vec::new();
+    for (i, filename) in ["a.jar", "b.jar", "c.jar", "d.jar", "e.jar", "f.jar"]
+        .iter()
+        .enumerate()
+    {
+        let pin = if i == 5 { "=0.8.12" } else { "=0.8.15" };
+        files.insert(
+            *filename,
+            boost_jar(&serde_json::json!({
+                "schemaVersion": 1, "id": "sodium-extra", "version": "1.0",
+                "depends": { "sodium": pin }
+            })),
+        );
+        versions.push(modrinth_version(
+            filename.trim_end_matches(".jar"),
+            "PtjYWJkn",
+            &["fabric"],
+            &serde_json::json!([{ "project_id": "AANobbMI", "dependency_type": "required" }]),
+        ));
+    }
+    let (_temp, store, installer) = served_fixture(files).await;
+    let instance = seed_instance();
+    store.create_atomic(&instance).await.unwrap();
+    let mut routes = modrinth_mod("AANobbMI", "sodium", "Sodium", "sodium.jar")
+        .into_iter()
+        .chain(modrinth_mod(
+            "PtjYWJkn",
+            "sodium-extra",
+            "Sodium Extra",
+            "a.jar",
+        ))
+        .collect::<HashMap<_, _>>();
+    routes.insert(
+        "/mr/project/PtjYWJkn/version".into(),
+        serde_json::Value::Array(versions),
+    );
+    let (api, _, sources) = mock_sources(routes);
+    let report = installer
+        .install_fps_boost(
+            &sources,
+            instance.id,
+            &BoostOptions {
+                engine: RenderEngine::Auto,
+                extras: vec!["engine-extra".into()],
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.installed, ["Sodium", "Sodium Extra"], "{report:?}");
+    assert_eq!(boost_record(&report.instance, "PtjYWJkn").filename, "f.jar");
+    assert_eq!(api.requests("/mr/project/PtjYWJkn/version").len(), 1);
+}
+
 fn more_culling_routes() -> HashMap<String, serde_json::Value> {
     modrinth_mod("51shyZVL", "moreculling", "More Culling", "moreculling.jar")
         .into_iter()
@@ -1837,4 +2448,58 @@ async fn vulkan_choice_on_forge_falls_back_to_the_usual_core() {
             .join("instances/Test/minecraft/mods/embeddium-forge.jar")
             .exists()
     );
+}
+
+#[tokio::test]
+#[ignore = "downloads real JARs from Modrinth into temporary instances, never launches Minecraft"]
+async fn live_boost_fabric_1211() {
+    let sources = ContentSources::new(None, Arc::new(crate::ModrinthProvider::new().unwrap()));
+    let downloads = Arc::new(chelauncher_platform::HttpDownloadManager::new().unwrap());
+    for (engine, expected) in [
+        (RenderEngine::Auto, "Sodium"),
+        (RenderEngine::Vulkan, "VulkanMod"),
+    ] {
+        let (_temp, store, installer) = fixture(vec![], false).await;
+        let installer = installer.with_downloads(downloads.clone());
+        let mut instance = seed_instance();
+        instance.minecraft_version = "1.21.1".into();
+        instance.loader.version = Some("0.20.1".into());
+        store.create_atomic(&instance).await.unwrap();
+        let options = BoostOptions {
+            engine,
+            extras: crate::BOOST_EXTRAS
+                .iter()
+                .map(|item| item.id.to_string())
+                .collect(),
+        };
+        let report = installer
+            .install_fps_boost(&sources, instance.id, &options, CancellationToken::new())
+            .await
+            .unwrap();
+        println!(
+            "{expected} installed {:?}, unavailable {:?}, skipped {:?}, failed {:?}",
+            report.installed, report.unavailable, report.skipped, report.failed
+        );
+        assert_eq!(report.engine.as_deref(), Some(expected));
+        assert!(report.instance.overrides.performance_flags);
+        let mut unique = HashSet::new();
+        for entry in &report.instance.managed_mods {
+            assert!(unique.insert(entry.filename.to_lowercase()));
+            let jar = installer
+                .instances_root
+                .join("Test/minecraft/mods")
+                .join(&entry.filename);
+            assert!(jar.is_file());
+        }
+        let repeat = installer
+            .install_fps_boost(&sources, instance.id, &options, CancellationToken::new())
+            .await
+            .unwrap();
+        println!(
+            "Repeat {expected} installed {:?}, skipped {:?}, failed {:?}",
+            repeat.installed, repeat.skipped, repeat.failed
+        );
+        assert_eq!(repeat.engine.as_deref(), Some(expected));
+        assert!(repeat.installed.is_empty());
+    }
 }

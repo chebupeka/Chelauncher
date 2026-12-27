@@ -1,27 +1,30 @@
 package dev.chelauncher.menu;
 
-/** Which theme the player chose, which one the menu shows, and whether the picker is open. */
+/** The pack's detected theme and the player's per-instance override. */
 public final class ChelauncherMenu {
     public static final String MOD_ID = "chelauncher_menu";
 
     private static ThemeSettings settings;
+    private static Platform loader;
     private static Theme detected = Themes.ALL.get(0);
-    /** Kept across menu rebuilds, so the picker stays open while the player tries themes. */
-    private static boolean pickerOpen;
+    private static Theme current;
 
     private ChelauncherMenu() {}
 
     public static void init(Platform platform) {
+        loader = platform;
         detected = Themes.detect(platform::isModLoaded);
         settings = ThemeSettings.load(platform.configDirectory().resolve("chelauncher-menu.json"));
+        current = Themes.byId(settings.choice()).orElse(detected);
+    }
+
+    static Platform platform() {
+        return loader;
     }
 
     /** The theme the menu shows, or null before the loader has set the mod up. */
     public static Theme theme() {
-        if (settings == null) {
-            return null;
-        }
-        return Themes.byId(settings.choice()).orElse(detected);
+        return current;
     }
 
     /** A theme id, or {@link Themes#AUTO} for the theme picked from the pack's mods. */
@@ -30,21 +33,13 @@ public final class ChelauncherMenu {
     }
 
     public static void choose(String choice) {
-        if (settings != null) {
+        if (settings != null && !settings.choice().equals(choice)) {
             settings = settings.withChoice(choice);
-            settings.save();
+            current = Themes.byId(settings.choice()).orElse(detected);
+            if (!MenuTour.ENABLED) {
+                settings.save();
+            }
         }
     }
 
-    public static Theme detected() {
-        return detected;
-    }
-
-    public static boolean pickerOpen() {
-        return pickerOpen;
-    }
-
-    public static void setPickerOpen(boolean open) {
-        pickerOpen = open;
-    }
 }

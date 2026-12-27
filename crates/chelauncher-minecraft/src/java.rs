@@ -14,6 +14,7 @@ use chelauncher_core::{
 use chelauncher_domain::{
     DomainError, Result,
     instance::{LoaderSpec, LoaderType},
+    settings::JvmProfile,
 };
 use chelauncher_platform::{SendError, SharedClient, send_with_retry};
 use serde::Deserialize;
@@ -31,22 +32,123 @@ const LEGACY_JAVA8_DIRECTORY: &str = "java8-legacy";
 #[derive(Debug, Clone)]
 pub struct SystemJavaRuntimeManager {
     managed_root: PathBuf,
+    probes: Arc<std::sync::Mutex<BTreeMap<PathBuf, CachedProbe>>>,
+}
+
+#[derive(Debug, Clone)]
+struct CachedProbe {
+    files: Vec<(u64, std::time::SystemTime)>,
+    requested: JvmProfile,
+    java: InspectedJava,
+}
+
+fn runtime_stamps(executable: &Path) -> Option<Vec<(u64, std::time::SystemTime)>> {
+    let home = executable.parent()?.parent()?;
+    let mut files = vec![
+        executable.to_owned(),
+        console_java_path(executable),
+        home.join("release"),
+    ];
+    #[cfg(windows)]
+    files.push(home.join("bin/server/jvm.dll"));
+    let modules = home.join("lib/modules");
+    if modules.exists() {
+        files.push(modules);
+    }
+    files
+        .iter()
+        .map(|file| {
+            let metadata = std::fs::metadata(file).ok()?;
+            Some((metadata.len(), metadata.modified().ok()?))
+        })
+        .collect()
+}
+
+pub(crate) fn external_vm_options() -> bool {
+    ["JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
 }
 
 impl SystemJavaRuntimeManager {
     pub fn new(managed_root: PathBuf) -> Self {
-        Self { managed_root }
+        Self {
+            managed_root,
+            probes: Arc::default(),
+        }
+    }
+
+    async fn probe(
+        &self,
+        executable: PathBuf,
+        managed: bool,
+        requested: Option<JvmProfile>,
+        cancellation: &CancellationToken,
+    ) -> Result<InspectedJava> {
+        if cancellation.is_cancelled() {
+            return Err(DomainError::Conflict("Java detection cancelled".into()));
+        }
+        let Some(profile) = requested.filter(|_| managed && !external_vm_options()) else {
+            return Self::inspect(executable, managed, JvmProfile::Default, cancellation).await;
+        };
+        let files = runtime_stamps(&executable);
+        if let Some(ref files) = files
+            && let Some(cached) = self
+                .probes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&executable)
+            && cached.requested == profile
+            && cached.files == *files
+        {
+            return Ok(cached.java.clone());
+        }
+        // Test the generated options as part of the ordinary version check.
+        // Failure must not force a runtime download or break a working Java.
+        let mut tested = profile;
+        let java = loop {
+            match Self::inspect(executable.clone(), true, tested, cancellation).await {
+                Err(_) if tested != JvmProfile::Default && !cancellation.is_cancelled() => {
+                    tested = if tested == JvmProfile::Compact25 {
+                        JvmProfile::Generational25
+                    } else {
+                        JvmProfile::Default
+                    };
+                }
+                other => break other?,
+            }
+        };
+        if let Some(files) = files {
+            self.probes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    executable,
+                    CachedProbe {
+                        files,
+                        requested: profile,
+                        java: java.clone(),
+                    },
+                );
+        }
+        Ok(java)
     }
 
     async fn inspect(
         executable: PathBuf,
         managed: bool,
+        profile: JvmProfile,
         cancellation: &CancellationToken,
     ) -> Result<InspectedJava> {
         let probe = console_java_path(&executable);
+        let mut command = Command::new(&probe);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
         let output = tokio::select! {
             () = cancellation.cancelled() => return Err(DomainError::Conflict("Java detection cancelled".into())),
-            output = Command::new(&probe)
+            output = command
+                .kill_on_drop(true)
+                .args(profile.arguments())
                 .arg("-XshowSettings:properties")
                 .arg("-version")
                 .stdin(Stdio::null())
@@ -76,6 +178,7 @@ impl SystemJavaRuntimeManager {
                 executable,
                 major_version,
                 managed,
+                tested_profile: profile,
             },
             bits: parse_java_bits(&text),
             java8_update: parse_java8_update(&text),
@@ -128,7 +231,7 @@ impl JavaRuntimeManager for SystemJavaRuntimeManager {
             candidates
         };
         select_runtime(need, candidates, |candidate, managed| {
-            Self::inspect(candidate, managed, &cancellation)
+            self.probe(candidate, managed, requirement.probe_profile, &cancellation)
         })
         .await
     }
@@ -261,6 +364,7 @@ impl TemurinJavaRuntimeManager {
     async fn install(
         &self,
         need: JavaNeed,
+        profile: Option<JvmProfile>,
         cancellation: CancellationToken,
     ) -> Result<JavaRuntime> {
         tokio::fs::create_dir_all(&self.managed_root)
@@ -286,7 +390,10 @@ impl TemurinJavaRuntimeManager {
             .await;
         let _ = tokio::fs::remove_dir_all(&transaction).await;
         let executable = result?;
-        let installed = SystemJavaRuntimeManager::inspect(executable, true, &cancellation).await?;
+        let installed = self
+            .system
+            .probe(executable, true, profile, &cancellation)
+            .await?;
         if let Some(reason) = need.mismatch(&installed) {
             return Err(DomainError::IntegrityFailure {
                 artifact: format!("Temurin {need}"),
@@ -330,8 +437,13 @@ impl TemurinJavaRuntimeManager {
                 reason: "runtime archive has no Java executable".into(),
             }
         })?;
-        let staged =
-            SystemJavaRuntimeManager::inspect(staged_executable, true, &cancellation).await?;
+        let staged = SystemJavaRuntimeManager::inspect(
+            staged_executable,
+            true,
+            JvmProfile::Default,
+            &cancellation,
+        )
+        .await?;
         if let Some(reason) = need.mismatch(&staged) {
             return Err(DomainError::IntegrityFailure {
                 artifact: release.release_name.clone(),
@@ -373,7 +485,12 @@ impl JavaRuntimeManager for TemurinJavaRuntimeManager {
                 {
                     return Ok(runtime);
                 }
-                self.install(JavaNeed::of(requirement), cancellation).await
+                self.install(
+                    JavaNeed::of(requirement),
+                    requirement.probe_profile,
+                    cancellation,
+                )
+                .await
             }
             Err(error) => Err(error),
         }
@@ -753,6 +870,58 @@ fn io_error(error: std::io::Error) -> DomainError {
     DomainError::Io(error.to_string())
 }
 
+/// Windows passes agent paths through the native code page, even on JDK 25.
+/// Probe the conversion without loading any agent. Cache only successful
+/// checks for this executable and character set in the running launcher.
+#[cfg(windows)]
+pub async fn native_agent_path_supported(java: &Path, path: &Path) -> bool {
+    use std::{collections::BTreeSet, sync::LazyLock};
+    use tokio::sync::Mutex;
+
+    type ProbeCache = Mutex<BTreeSet<(PathBuf, String)>>;
+    static CHECKED: LazyLock<ProbeCache> = LazyLock::new(Mutex::default);
+    let Some(value) = path.to_str() else {
+        return false;
+    };
+    if value.is_ascii() {
+        return true;
+    }
+    let characters: String = value
+        .chars()
+        .filter(|ch| !ch.is_ascii())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let key = (console_java_path(java), characters);
+    let mut cache = CHECKED.lock().await;
+    if cache.contains(&key) {
+        return true;
+    }
+    let mut command = Command::new(&key.0);
+    let probe = command
+        .creation_flags(0x0800_0000)
+        .kill_on_drop(true)
+        .args(["-Xmx64M", "-XshowSettings:properties"])
+        .arg(format!("-Dchelauncher.test.path={}", key.1))
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output();
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(8), probe).await else {
+        return false;
+    };
+    let report = String::from_utf8_lossy(&output.stderr);
+    let supported = output.status.success()
+        && java_property(&report, "chelauncher.test.path")
+            .is_some_and(|text| !text.is_empty() && !text.contains('?'));
+    if supported {
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.insert(key);
+    }
+    supported
+}
+
 fn console_java_path(executable: &Path) -> PathBuf {
     if executable
         .file_name()
@@ -829,6 +998,7 @@ mod tests {
                 executable: "java".into(),
                 major_version,
                 managed: false,
+                tested_profile: JvmProfile::Default,
             },
             bits,
             java8_update,
@@ -847,6 +1017,7 @@ mod tests {
     ) -> JavaNeed {
         JavaNeed::of(JavaRequirement {
             major,
+            probe_profile: None,
             minecraft_version,
             loader: &LoaderSpec {
                 loader_type,
@@ -861,6 +1032,7 @@ mod tests {
                 executable: executable.into(),
                 major_version,
                 managed: false,
+                tested_profile: JvmProfile::Default,
             },
             bits: Some(64),
             java8_update: None,
@@ -949,6 +1121,7 @@ mod tests {
         };
         let requirement = JavaRequirement {
             major: 8,
+            probe_profile: None,
             minecraft_version: "1.16.4",
             loader: &fabric,
         };

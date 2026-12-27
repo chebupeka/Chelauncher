@@ -90,6 +90,15 @@ impl HttpDownloadManager {
         })
     }
 
+    /// Reuse transport and destination locks without counting other jobs in the launch bar.
+    #[must_use]
+    pub fn separate_progress(&self) -> Self {
+        Self {
+            activity: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     /// Counters of every download made through this manager, for progress display.
     pub fn activity(&self) -> Arc<DownloadActivity> {
         self.activity.clone()
@@ -866,6 +875,20 @@ mod tests {
             headers: BTreeMap::new(),
             sensitive_header_names: Vec::new(),
         }
+    }
+
+    #[test]
+    fn background_downloads_share_locks_but_not_launch_counters() {
+        let launch = manager();
+        let background = launch.separate_progress();
+        let file = Path::new("shared.jar");
+        let lock = launch.destination_lock(file);
+        assert!(Arc::ptr_eq(&lock, &background.destination_lock(file)));
+        background.activity().received(40);
+        background.plan(2);
+        assert_eq!(launch.activity().snapshot().bytes_received, 0);
+        assert_eq!(launch.activity().snapshot().files_planned, 0);
+        assert_eq!(background.activity().snapshot().bytes_received, 40);
     }
 
     fn manager() -> HttpDownloadManager {

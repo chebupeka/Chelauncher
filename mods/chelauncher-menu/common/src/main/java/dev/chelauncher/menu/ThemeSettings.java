@@ -2,8 +2,10 @@ package dev.chelauncher.menu;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -13,6 +15,13 @@ import org.slf4j.Logger;
 /** The player's choice, kept in config/chelauncher-menu.json; the launcher may write it too. */
 record ThemeSettings(Path file, String choice) {
     private static final Logger LOGGER = LogUtils.getLogger();
+
+    ThemeSettings {
+        // Never pass a removed or malformed theme id to the texture manager.
+        if (!Themes.AUTO.equals(choice) && Themes.byId(choice).isEmpty()) {
+            choice = Themes.AUTO;
+        }
+    }
 
     static ThemeSettings load(Path file) {
         try {
@@ -33,7 +42,17 @@ record ThemeSettings(Path file, String choice) {
         json.addProperty("theme", choice);
         try {
             Files.createDirectories(file.getParent());
-            Files.writeString(file, json + "\n", StandardCharsets.UTF_8);
+            Path pending = Files.createTempFile(file.getParent(), file.getFileName().toString(), ".tmp");
+            try {
+                Files.writeString(pending, json + "\n", StandardCharsets.UTF_8);
+                try {
+                    Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException unsupported) {
+                    Files.move(pending, file, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(pending);
+            }
         } catch (IOException error) {
             LOGGER.warn("Could not save the menu theme to {}", file, error);
         }

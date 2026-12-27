@@ -1,4 +1,4 @@
-import { type ChangeEvent, type CSSProperties, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, type ChangeEvent, type CSSProperties, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { launcherApi, readError, type Profile, type SkinModel } from "./api";
 import { type Activity, dayKey, liveStreak, shiftDay, useActivity } from "./activity";
@@ -6,6 +6,9 @@ import { Icon, type IconName } from "./Icon";
 import { Hotbar } from "./Pickers";
 import { PlayerHead, rememberSkin, useSkin, useSkinUrl } from "./PlayerHead";
 import { SkinViewer } from "./SkinViewer";
+import { readSkinFile } from "./wardrobe/png";
+import { recordProfileSkin } from "./wardrobe/library";
+const Wardrobe=lazy(()=>import("./wardrobe/Wardrobe").then(module=>({default:module.Wardrobe})));
 
 /** The player's own page: the skin and its arm model, the visit streak, play stats and switching accounts. */
 export function AccountPage({ profile, onProfile, onSwitch }: { profile: Profile; onProfile: (profile: Profile) => void; onSwitch: () => void }) {
@@ -13,6 +16,7 @@ export function AccountPage({ profile, onProfile, onSwitch }: { profile: Profile
   const slim = profile.skinModel === "SLIM";
   const url = useSkinUrl(png, slim);
   const activity = useActivity(profile.profileId);
+  const [wardrobe,setWardrobe]=useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -21,7 +25,15 @@ export function AccountPage({ profile, onProfile, onSwitch }: { profile: Profile
   async function save(action: () => Promise<Profile>, bytes: number[] | null) {
     setBusy(true); setError("");
     try {
+      let warning="";
+      const archive = async (value:number[]|null, model:SkinModel,name:string)=>{
+        try{await recordProfileSkin(profile.profileId,value,model,name)}
+        catch{warning="Гардероб не смог записать скин в историю."}
+      };
+      await archive(png,profile.skinModel,"Предыдущий скин");
       const next = await action();
+      await archive(bytes,next.skinModel,"Мой скин");
+      setError(warning);
       rememberSkin(next, bytes);
       onProfile(next);
     } catch (reason) { setError(readError(reason)); }
@@ -31,19 +43,19 @@ export function AccountPage({ profile, onProfile, onSwitch }: { profile: Profile
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const model = await detectModel(bytes, profile.skinModel);
-    await save(() => launcherApi.setProfileSkin(profile.profileId, Array.from(bytes), model), Array.from(bytes));
+    try {
+      const {bytes, model} = await readSkinFile(file);
+      const png = Array.from(bytes);
+      await save(() => launcherApi.setProfileSkin(profile.profileId, png, model), png);
+    } catch (reason) { setError(readError(reason)); }
   }
   async function changeModel(model: SkinModel) {
     if (model === profile.skinModel) return;
-    setBusy(true); setError("");
-    try { onProfile(await launcherApi.setProfileSkinModel(profile.profileId, model)); }
-    catch (reason) { setError(readError(reason)); }
-    finally { setBusy(false); }
+    await save(()=>launcherApi.setProfileSkinModel(profile.profileId,model),png);
   }
 
   return <div className="page-scroll account-page">
+    {wardrobe&&<Suspense fallback={<p role="status">Открываем гардероб…</p>}><Wardrobe profile={profile} png={png} onProfile={onProfile} close={()=>setWardrobe(false)}/></Suspense>}
     <section className="account-stage" data-glass>
       <SkinViewer src={url} slim={slim} scale={10} />
       <Hotbar label="Модель скина" className="model-picker" value={profile.skinModel} disabled={busy} onChange={model => void changeModel(model)} slots={[
@@ -66,33 +78,16 @@ export function AccountPage({ profile, onProfile, onSwitch }: { profile: Profile
       <div className="account-section">
         <h2>Скин</h2>
         <div className="account-actions">
-          <button className="primary-button" disabled={busy} onClick={() => input.current?.click()}><Icon name="download" size={16} />{png ? "Сменить скин" : "Загрузить скин"}</button>
+          <button className="primary-button" disabled={busy} onClick={()=>setWardrobe(true)}>Гардероб</button>
+          <button className="secondary-button" disabled={busy} onClick={() => input.current?.click()}><Icon name="download" size={16} />{png ? "Сменить скин" : "Загрузить скин"}</button>
           {png && <button className="secondary-button" disabled={busy} onClick={() => void save(() => launcherApi.clearProfileSkin(profile.profileId), null)}>Вернуть {slim ? "Алекс" : "Стива"}</button>}
           <input ref={input} type="file" accept="image/png" hidden onChange={event => void upload(event)} />
         </div>
         {error && <p className="skin-error" role="alert">{error}</p>}
-        <p className="skin-note">Виден в игре: в ванилле, Forge, Fabric, NeoForge и Quilt.</p>
       </div>
       <button className="account-switch" onClick={onSwitch}><span aria-hidden="true">⇄</span>Сменить аккаунт</button>
     </section>
   </div>;
-}
-
-/** Slim skins leave the outer column of each arm empty; a wide arm paints it. */
-async function detectModel(png: Uint8Array<ArrayBuffer>, fallback: SkinModel): Promise<SkinModel> {
-  try {
-    const bitmap = await createImageBitmap(new Blob([png], { type: "image/png" }));
-    if (bitmap.height * 2 === bitmap.width) return "CLASSIC";
-    const unit = bitmap.width / 64;
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width; canvas.height = bitmap.height;
-    const paint = canvas.getContext("2d");
-    if (!paint) return fallback;
-    paint.drawImage(bitmap, 0, 0);
-    const { data } = paint.getImageData(54 * unit, 20 * unit, 2 * unit, 12 * unit);
-    for (let index = 3; index < data.length; index += 4) if (data[index] !== 0) return "CLASSIC";
-    return "SLIM";
-  } catch { return fallback; }
 }
 
 function Stat({ icon, value, label }: { icon: IconName; value: string; label: string }) {

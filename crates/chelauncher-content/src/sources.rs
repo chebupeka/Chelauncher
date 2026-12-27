@@ -78,6 +78,14 @@ impl ContentSources {
         }
     }
 
+    pub(crate) async fn linked_version(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ContentFile> {
+        self.modrinth.version_file(id, cancellation).await
+    }
+
     pub fn get(&self, provider: &str) -> Result<Arc<dyn ContentSource>> {
         match provider {
             "modrinth" => Ok(self.modrinth.clone()),
@@ -114,12 +122,7 @@ impl ContentSources {
         query: &ContentSearchQuery,
         cancellation: CancellationToken,
     ) -> Result<ContentPage<ContentProject>> {
-        // Only CurseForge modpacks can be imported, so Modrinth ones are not offered.
-        let sources = self
-            .all()
-            .into_iter()
-            .filter(|source| query.kind != ContentKind::Modpack || source.id() == "curseforge")
-            .collect::<Vec<_>>();
+        let sources = self.all();
         let pages = futures_util::future::join_all(
             sources
                 .iter()
@@ -210,6 +213,16 @@ impl ContentSources {
         target: FileTarget<'_>,
         cancellation: &CancellationToken,
     ) -> Result<Option<ContentFile>> {
+        let files = Self::files_for(source, project_id, target, cancellation).await?;
+        Ok(pick_file(files, target))
+    }
+
+    async fn files_for(
+        source: &Arc<dyn ContentSource>,
+        project_id: &str,
+        target: FileTarget<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<Vec<ContentFile>> {
         // Each site widens Quilt to Fabric itself; without the filter Modrinth also returns
         // plugin and datapack builds.
         let filter = target
@@ -228,7 +241,7 @@ impl ContentSources {
             Err(DomainError::NotFound { .. }) => Vec::new(),
             Err(error) => return Err(error),
         };
-        Ok(pick_file(files, target))
+        Ok(files)
     }
 
     /// Picks a fitting file on the given site, or on another site when that one has none.
@@ -239,11 +252,26 @@ impl ContentSources {
         target: FileTarget<'_>,
         cancellation: &CancellationToken,
     ) -> Result<Option<(ContentFile, String)>> {
-        if let Some(file) = self
-            .best_file(source, &project.project_id, target, cancellation)
+        Ok(self
+            .candidates_anywhere(source, project, target, cancellation)
             .await?
-        {
-            return Ok(Some((file, project.name.clone())));
+            .and_then(|(mut files, name)| take_best(&mut files, target).map(|file| (file, name))))
+    }
+
+    /// Keep a single response for all retries if the loader refuses the first JAR.
+    pub(crate) async fn candidates_anywhere(
+        &self,
+        source: &Arc<dyn ContentSource>,
+        project: &ContentProject,
+        target: FileTarget<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(Vec<ContentFile>, String)>> {
+        let files = candidates(
+            Self::files_for(source, &project.project_id, target, cancellation).await?,
+            target,
+        );
+        if !files.is_empty() {
+            return Ok(Some((files, project.name.clone())));
         }
         let Some((other, twin)) = self
             .counterpart(
@@ -257,10 +285,11 @@ impl ContentSources {
         else {
             return Ok(None);
         };
-        Ok(self
-            .best_file(&other, &twin.project_id, target, cancellation)
-            .await?
-            .map(|file| (file, twin.name)))
+        let files = candidates(
+            Self::files_for(&other, &twin.project_id, target, cancellation).await?,
+            target,
+        );
+        Ok((!files.is_empty()).then_some((files, twin.name)))
     }
 }
 
@@ -296,39 +325,46 @@ pub fn fits(file: &ContentFile, target: FileTarget<'_>) -> bool {
 }
 
 fn pick_file(files: Vec<ContentFile>, target: FileTarget<'_>) -> Option<ContentFile> {
+    take_best(&mut candidates(files, target), target)
+}
+
+fn candidates(mut files: Vec<ContentFile>, target: FileTarget<'_>) -> Vec<ContentFile> {
     let rank = |channel: ReleaseChannel| match channel {
         ReleaseChannel::Release => 0,
         ReleaseChannel::Beta => 1,
         ReleaseChannel::Alpha => 2,
     };
-    let mut candidates = files
-        .into_iter()
-        .enumerate()
-        .filter(|(_, file)| file.download_url.is_some() && fits(file, target))
-        .collect::<Vec<_>>();
-    // CurseForge ids grow with time; Modrinth already lists newest first.
-    candidates.sort_by_key(|(index, file)| {
-        (
-            rank(file.channel),
-            Reverse(file.file_id.parse::<u64>().unwrap_or(0)),
-            *index,
-        )
+    files.retain(|file| file.download_url.is_some() && fits(file, target));
+    // Stable sort preserves Modrinth's newest-first order, including all-digit IDs.
+    files.sort_by_key(|file| {
+        let order = if file.provider == "curseforge" {
+            file.file_id.parse::<u64>().unwrap_or(0)
+        } else {
+            0
+        };
+        (rank(file.channel), Reverse(order))
     });
-    let mut candidates = candidates.into_iter().map(|(_, file)| file);
-    let best = candidates.next()?;
+    files
+}
+
+pub(crate) fn take_best(
+    files: &mut Vec<ContentFile>,
+    target: FileTarget<'_>,
+) -> Option<ContentFile> {
+    let best = files.first()?;
     // Quilt runs Fabric builds too, but a Quilt build of the same release is the one its author
     // made for Quilt. An older Quilt build never wins over a newer Fabric one.
     if target.loader == Some(LoaderType::Quilt)
         && !best.loaders.contains(&LoaderType::Quilt)
-        && let Some(native) = candidates.find(|file| {
+        && let Some(native) = files.iter().position(|file| {
             file.channel == best.channel
                 && file.loaders.contains(&LoaderType::Quilt)
                 && same_release(&best.filename, &best.display_name, file)
         })
     {
-        return Some(native);
+        return Some(files.remove(native));
     }
-    Some(best)
+    Some(files.remove(0))
 }
 
 /// Whether `file` is the release named by `filename` and `display_name`, maybe built for another

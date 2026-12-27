@@ -7,14 +7,15 @@ members = [
     "crates/chelauncher-minecraft",
     "crates/chelauncher-content",
     "crates/chelauncher-storage",
+    "crates/chelauncher-together",
     "apps/bootstrapper",
     "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91"
 publish = false
 
 [workspace.dependencies]

@@ -1,3 +1,5 @@
+mod diagnose;
+
 use std::{
     path::{Path, PathBuf},
     time::SystemTime,
@@ -11,6 +13,23 @@ const TAIL_LINES: usize = 40;
 
 /// Known failure signatures mapped to advice a player can act on, checked in order.
 const HINTS: &[(&[&str], &str)] = &[
+    (
+        &[
+            "There is not enough space on the disk",
+            "No space left on device",
+            "Недостаточно места на диске",
+        ],
+        "На диске закончилось место. Проверьте свободное место в папке игры и временной папке Windows.",
+    ),
+    (
+        &[
+            "unable to create native thread",
+            "unable to create new native thread",
+            "os::commit_memory",
+            "There is insufficient memory for the Java Runtime Environment",
+        ],
+        "Системе не хватает памяти вне кучи Java. Закройте другие программы и оставьте больше памяти Windows, уменьшив лимит игры.",
+    ),
     (
         &["java.lang.OutOfMemoryError"],
         "Игре не хватило памяти. Увеличьте объём памяти в настройках.",
@@ -103,56 +122,112 @@ pub async fn explain_failure(
     if exit.success {
         return exit;
     }
-    let crash_report = newest_crash_report(&working_directory.join("crash-reports"), started).await;
-    let mut output = String::new();
-    for path in crash_report
-        .iter()
-        .map(PathBuf::as_path)
-        .chain([stderr, stdout])
-    {
-        output.push_str(&read_tail(path).await);
-        output.push('\n');
+    let report = newest_crash_report(&working_directory.join("crash-reports"), started).await;
+    let latest = working_directory.join("logs/latest.log");
+    let mut logs = Vec::new();
+    if let Some(path) = report.as_deref() {
+        // Large mod lists and environment information can push the actual exception
+        // out of the tail. Keep both ends, but never read a whole oversized report.
+        let mut data = read_head_if_large(path).await;
+        data.push_str(&read_tail(path).await);
+        logs.push((path, data));
     }
-    // A crash report is the most precise explanation; otherwise show what Java printed.
-    let tail_source = if let Some(report) = &crash_report {
-        read_tail(report).await
-    } else {
-        let errors = read_tail(stderr).await;
-        if errors.trim().is_empty() {
-            read_tail(stdout).await
-        } else {
-            errors
-        }
-    };
-    let lines: Vec<String> = tail_source
+    for path in [stderr, stdout] {
+        logs.push((path, read_tail(path).await));
+    }
+    if fresh_log(&latest, started).await.is_some() {
+        logs.push((latest.as_path(), read_tail(&latest).await));
+    }
+    let output = logs
+        .iter()
+        .map(|(_, text)| text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let diagnosis = diagnose::mod_problem(&output);
+    let hint = crash_hint(&output);
+    // Open the file that actually contains the evidence when possible.
+    let relevant = logs
+        .iter()
+        .find(|(_, text)| {
+            diagnosis
+                .as_ref()
+                .is_some_and(|d| text.contains(&d.evidence))
+        })
+        .or_else(|| {
+            logs.iter()
+                .find(|(_, text)| hint.is_some() && crash_hint(text) == hint)
+        })
+        .or_else(|| logs.iter().find(|(_, text)| !text.trim().is_empty()));
+    let (path, tail) = relevant.map_or((stdout, ""), |(p, t)| (*p, t.as_str()));
+    let mut lines: Vec<String> = tail
         .lines()
+        .rev()
         .filter(|line| !line.trim().is_empty())
-        .map(str::to_owned)
+        .take(TAIL_LINES)
+        .map(|line| line.chars().take(4096).collect())
         .collect();
+    lines.reverse();
     ProcessExit {
-        crash_hint: crash_hint(&output),
-        log_file: Some(crash_report.unwrap_or_else(|| stdout.to_path_buf())),
-        log_tail: lines[lines.len().saturating_sub(TAIL_LINES)..].to_vec(),
+        diagnosis,
+        crash_hint: hint,
+        log_file: Some(path.to_path_buf()),
+        log_tail: lines,
         ..exit
     }
+}
+
+async fn fresh_log(path: &Path, started: SystemTime) -> Option<SystemTime> {
+    let info = tokio::fs::symlink_metadata(path).await.ok()?;
+    if !info.is_file() || info.is_symlink() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if info.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    let modified = info.modified().ok()?;
+    (modified >= started).then_some(modified)
 }
 
 async fn newest_crash_report(directory: &Path, started: SystemTime) -> Option<PathBuf> {
     let mut entries = tokio::fs::read_dir(directory).await.ok()?;
     let mut newest: Option<(SystemTime, PathBuf)> = None;
     while let Ok(Some(entry)) = entries.next_entry().await {
-        let Ok(modified) = entry
-            .metadata()
-            .await
-            .and_then(|metadata| metadata.modified())
-        else {
+        let path = entry.path();
+        if path.extension().is_none_or(|x| x != "txt" && x != "log") {
             continue;
-        };
-        if modified >= started && newest.as_ref().is_none_or(|(time, _)| modified > *time) {
-            newest = Some((modified, entry.path()));
+        }
+        if let Some(modified) = fresh_log(&path, started).await
+            && newest.as_ref().is_none_or(|(time, _)| modified > *time)
+        {
+            newest = Some((modified, path));
         }
     }
     newest.map(|(_, path)| path)
+}
+
+async fn read_head_if_large(path: &Path) -> String {
+    use tokio::io::AsyncReadExt;
+    let Ok(file) = tokio::fs::File::open(path).await else {
+        return String::new();
+    };
+    let length = file.metadata().await.map_or(0, |m| m.len());
+    let prefix = length.saturating_sub(SCANNED_BYTES).min(96 * 1024);
+    if prefix == 0 {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if file.take(prefix).read_to_end(&mut buf).await.is_err() {
+        return String::new();
+    }
+    if prefix + SCANNED_BYTES < length {
+        // Keep only intact log lines at the boundary.
+        buf.truncate(buf.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1));
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 async fn read_tail(path: &Path) -> String {
@@ -172,7 +247,12 @@ async fn read_tail(path: &Path) -> String {
         return String::new();
     }
     let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).await.is_err() {
+    if file
+        .take(SCANNED_BYTES)
+        .read_to_end(&mut bytes)
+        .await
+        .is_err()
+    {
         return String::new();
     }
     String::from_utf8_lossy(&bytes).into_owned()
@@ -236,6 +316,65 @@ mod tests {
         assert_eq!(exit.log_file.as_deref(), Some(report.as_path()));
         assert!(exit.crash_hint.unwrap().contains("Конфликт модов"));
         assert_eq!(exit.log_tail.last().unwrap(), "Mixin apply failed");
+    }
+
+    #[tokio::test]
+    async fn fresh_game_log_supplies_evidence_but_old_one_is_ignored() {
+        let temp = tempfile::tempdir().unwrap();
+        let latest = temp.path().join("logs/latest.log");
+        let stdout = temp.path().join("stdout.log");
+        let stderr = temp.path().join("stderr.log");
+        std::fs::create_dir(latest.parent().unwrap()).unwrap();
+        std::fs::write(&stdout, "loading\n").unwrap();
+        std::fs::write(&stderr, "unrelated JVM warning\n").unwrap();
+        std::fs::write(
+            &latest,
+            "Mixin apply failed test.mixins.json:Foo from mod fast_map -> foo\n",
+        )
+        .unwrap();
+        let modified = std::fs::metadata(&latest).unwrap().modified().unwrap();
+        let failed = || ProcessExit::finished(Some(1), false);
+        let fresh = explain_failure(failed(), modified, temp.path(), &stdout, &stderr).await;
+        assert_eq!(fresh.diagnosis.unwrap().mod_id, "fast_map");
+        assert_eq!(fresh.log_file.as_deref(), Some(latest.as_path()));
+        let older = explain_failure(
+            failed(),
+            modified + std::time::Duration::from_secs(5),
+            temp.path(),
+            &stdout,
+            &stderr,
+        )
+        .await;
+        assert!(older.diagnosis.is_none());
+        assert_eq!(older.log_file.as_deref(), Some(stderr.as_path()));
+    }
+
+    #[tokio::test]
+    async fn huge_mod_list_does_not_hide_crash_report_head() {
+        let temp = tempfile::tempdir().unwrap();
+        let reports = temp.path().join("crash-reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        let report = reports.join("crash.txt");
+        std::fs::write(
+            &report,
+            format!(
+                "Failure message: Example (example) has failed to load correctly\n{}last\n",
+                "a list entry\n".repeat(35_000)
+            ),
+        )
+        .unwrap();
+        std::fs::write(reports.join("not-a-report.bin"), "OutOfMemoryError").unwrap();
+        let exit = explain_failure(
+            ProcessExit::finished(Some(1), false),
+            SystemTime::UNIX_EPOCH,
+            temp.path(),
+            &temp.path().join("stdout.log"),
+            &temp.path().join("stderr.log"),
+        )
+        .await;
+        assert_eq!(exit.diagnosis.unwrap().mod_id, "example");
+        assert_eq!(exit.log_tail.len(), TAIL_LINES);
+        assert_eq!(exit.log_tail.last().unwrap(), "last");
     }
 
     #[tokio::test]

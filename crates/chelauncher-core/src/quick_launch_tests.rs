@@ -10,14 +10,15 @@ use std::{
 use async_trait::async_trait;
 
 use super::*;
-use crate::{
-    JavaRuntime, LoaderLaunchMetadata, LoaderProvider, LoaderVersion, MinecraftInstallation,
-};
+use crate::{LoaderLaunchMetadata, LoaderProvider, LoaderVersion, MinecraftInstallation};
 
 #[derive(Debug, Default)]
 struct LaunchProbe {
     plans: Mutex<Vec<LaunchPlan>>,
     instance_reads: AtomicUsize,
+    preferences: Mutex<Option<GlobalSettings>>,
+    checks: Mutex<Vec<AssetVerification>>,
+    prepared: Mutex<Vec<(VanillaMode, bool, u32)>>,
 }
 
 fn player() -> Profile {
@@ -87,10 +88,15 @@ impl ProfileRepository for LaunchProbe {
 #[async_trait]
 impl SettingsRepository for LaunchProbe {
     async fn load(&self) -> Result<GlobalSettings> {
+        if let Some(settings) = self.preferences.lock().unwrap().clone() {
+            return Ok(settings);
+        }
         Ok(GlobalSettings {
             instances_directory: "test-data/instances".into(),
             memory_mib: 8192,
             memory_auto: false,
+            vanilla_mode: VanillaMode::default(),
+            measure_vanilla: false,
             java: JavaPreference::Custom {
                 executable: "custom-java".into(),
             },
@@ -100,8 +106,9 @@ impl SettingsRepository for LaunchProbe {
             extra_jvm_args: vec![],
         })
     }
-    async fn save(&self, _: &GlobalSettings) -> Result<()> {
-        unreachable!()
+    async fn save(&self, value: &GlobalSettings) -> Result<()> {
+        *self.preferences.lock().unwrap() = Some(value.clone());
+        Ok(())
     }
 }
 
@@ -110,8 +117,10 @@ impl MinecraftInstaller for LaunchProbe {
     async fn install(
         &self,
         version_id: &str,
+        verification: crate::AssetVerification,
         _: CancellationToken,
     ) -> Result<MinecraftInstallation> {
+        self.checks.lock().unwrap().push(verification);
         if !["1.21.1", "b1.7.3"].contains(&version_id) {
             return Err(DomainError::NotFound {
                 entity: "Minecraft version",
@@ -162,6 +171,7 @@ impl JavaRuntimeManager for LaunchProbe {
             executable: "custom-java".into(),
             major_version: requirement.major,
             managed: false,
+            tested_profile: JvmProfile::default(),
         })
     }
 }
@@ -214,7 +224,11 @@ impl LoaderProvider for LaunchProbe {
 #[async_trait]
 impl LaunchPlanner for LaunchProbe {
     async fn create_plan(&self, request: LaunchRequest<'_>) -> Result<LaunchPlan> {
-        assert_eq!(request.memory_mib, 8192);
+        self.prepared.lock().unwrap().push((
+            request.vanilla_mode,
+            request.measure_vanilla,
+            request.memory_mib,
+        ));
         assert_eq!(request.session.player_name, "Player");
         Ok(LaunchPlan {
             java_executable: request.java.executable.clone(),
@@ -225,6 +239,7 @@ impl LaunchPlanner for LaunchProbe {
             environment: BTreeMap::new(),
             working_directory: request.game_directory.to_path_buf(),
             redacted_argument_indexes: vec![],
+            vanilla: chelauncher_domain::launch::VanillaFeatures::default(),
         })
     }
 }
@@ -235,6 +250,97 @@ impl ProcessRunner for LaunchProbe {
         self.plans.lock().unwrap().push(plan.clone());
         Ok(ProcessExit::finished(Some(0), true))
     }
+}
+
+#[tokio::test]
+async fn cjava_is_shared_by_vanilla_launches_only_and_safe_retry_is_temporary() {
+    use AssetVerification::{Full, ReuseVerified};
+
+    let probe = Arc::new(LaunchProbe::default());
+    let launcher = launcher(probe.clone());
+    let settings = SettingsService::new(probe.clone());
+    let mut automatic = settings.get().await.unwrap();
+    automatic.memory_auto = true;
+    SettingsRepository::save(probe.as_ref(), &automatic)
+        .await
+        .unwrap();
+    settings
+        .set_vanilla_options(VanillaMode::Cjava, true)
+        .await
+        .unwrap();
+    let quick = |loader, intent| {
+        launcher.prepare_version(
+            "1.21.1".into(),
+            loader,
+            player().profile_id,
+            intent,
+            CancellationToken::new(),
+        )
+    };
+    quick(LoaderType::Vanilla, LaunchIntent::Play)
+        .await
+        .unwrap();
+    quick(LoaderType::Vanilla, LaunchIntent::Repair)
+        .await
+        .unwrap();
+    quick(LoaderType::Vanilla, LaunchIntent::WithoutOptimizations)
+        .await
+        .unwrap();
+    quick(LoaderType::Fabric, LaunchIntent::Play).await.unwrap();
+    launcher
+        .prepare(
+            Uuid::new_v4(),
+            player().profile_id,
+            LaunchIntent::Play,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    settings
+        .set_vanilla_options(VanillaMode::Legacy, true)
+        .await
+        .unwrap();
+    quick(LoaderType::Vanilla, LaunchIntent::Play)
+        .await
+        .unwrap();
+    let mut manual = settings.get().await.unwrap();
+    manual.memory_auto = false;
+    SettingsRepository::save(probe.as_ref(), &manual)
+        .await
+        .unwrap();
+    settings
+        .set_vanilla_options(VanillaMode::Cjava, false)
+        .await
+        .unwrap();
+    quick(LoaderType::Vanilla, LaunchIntent::Play)
+        .await
+        .unwrap();
+    let original = recommended_memory_mib(16_384);
+    let unchanged = (VanillaMode::Legacy, false, original);
+    assert_eq!(
+        probe.prepared.lock().unwrap().as_slice(),
+        &[
+            (VanillaMode::Cjava, true, 4096),
+            unchanged,
+            unchanged,
+            unchanged,
+            (VanillaMode::Cjava, true, 4096),
+            (VanillaMode::Legacy, true, original),
+            (VanillaMode::Cjava, false, 8192),
+        ]
+    );
+    assert_eq!(
+        probe.checks.lock().unwrap().as_slice(),
+        &[
+            ReuseVerified,
+            Full,
+            Full,
+            Full,
+            ReuseVerified,
+            Full,
+            ReuseVerified
+        ]
+    );
 }
 
 #[tokio::test]

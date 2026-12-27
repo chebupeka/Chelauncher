@@ -157,11 +157,7 @@ impl CurseForgeProvider {
         let url = file.download_url.clone().ok_or_else(|| DomainError::ManualActionRequired(
             format!("Автор ограничил загрузку «{}» через сторонние лаунчеры. Откройте проект на CurseForge.", file.display_name)
         ))?;
-        if url.scheme() != "https"
-            || !url
-                .host_str()
-                .is_some_and(|host| host.ends_with(".forgecdn.net"))
-        {
+        if !is_download_url(&url) {
             return Err(DomainError::IntegrityFailure {
                 artifact: file.display_name.clone(),
                 reason: "CurseForge download must use the official HTTPS CDN".into(),
@@ -256,13 +252,13 @@ impl CurseForgeProvider {
         project_id: u64,
         file_id: u64,
         cancellation: &CancellationToken,
-    ) -> Result<Option<Url>> {
+    ) -> Result<Option<String>> {
         let request = self.request(
             Method::GET,
             &format!("mods/{project_id}/files/{file_id}/download-url"),
         )?;
         match self
-            .send_json::<ApiResponse<Option<Url>>>(request, cancellation)
+            .send_json::<ApiResponse<Option<String>>>(request, cancellation)
             .await
         {
             Ok(response) => Ok(response.data),
@@ -342,20 +338,27 @@ impl CurseForgeProvider {
                 id: raw.id.to_string(),
             });
         }
-        let download_url = if raw.download_url.is_none() && resolve_missing_url {
+        let link = raw.download_url.filter(|value| !value.trim().is_empty());
+        let link = if link.is_none() && resolve_missing_url {
             self.download_url(raw.mod_id, raw.id, cancellation).await?
         } else {
-            raw.download_url
+            link
         };
-        if download_url
-            .as_ref()
-            .is_some_and(|url| url.scheme() != "https")
-        {
-            return Err(DomainError::IntegrityFailure {
-                artifact: format!("CurseForge file {}", raw.id),
-                reason: "download URL is not HTTPS".into(),
-            });
-        }
+        // A broken link must never become a download candidate, or stop the other
+        // releases from being listed. A request for this exact file still fails.
+        let download_url = match link.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(value) => match Url::parse(value).ok().filter(is_download_url) {
+                Some(url) => Some(url),
+                None if !resolve_missing_url => None,
+                None => {
+                    return Err(DomainError::IntegrityFailure {
+                        artifact: format!("CurseForge file {}", raw.id),
+                        reason: "CurseForge download must use the official HTTPS CDN".into(),
+                    });
+                }
+            },
+        };
         let loaders = loaders_from_game_versions(&raw.game_versions);
         let minecraft_versions = raw
             .game_versions
@@ -493,16 +496,13 @@ impl ContentProvider for CurseForgeProvider {
         let project = self.request(Method::GET, &format!("mods/{project_id}"))?;
         let description = self.request(Method::GET, &format!("mods/{project_id}/description"))?;
         let (project, description) = tokio::join!(
-            self.send_json::<ApiResponse<RawProject>>(project, &cancellation),
+            self.send_json::<ApiResponse<RawProjectDetails>>(project, &cancellation),
             self.send_json::<ApiResponse<String>>(description, &cancellation),
         );
-        let mut raw = project?.data;
-        let authors = std::mem::take(&mut raw.authors)
-            .into_iter()
-            .map(|author| author.name)
-            .collect();
+        let raw = project?.data;
+        let authors = raw.authors.into_iter().map(|author| author.name).collect();
         let mut categories = Vec::new();
-        for item in std::mem::take(&mut raw.categories) {
+        for item in raw.categories {
             // Narrow categories such as "Processing" count as their parent genre.
             if let Some(category) = category_from_curseforge(item.id)
                 .or_else(|| item.parent_category_id.and_then(category_from_curseforge))
@@ -511,11 +511,12 @@ impl ContentProvider for CurseForgeProvider {
                 categories.push(category);
             }
         }
-        let gallery = std::mem::take(&mut raw.screenshots)
+        let gallery = raw
+            .screenshots
             .into_iter()
             .filter_map(|shot| {
                 Some(GalleryImage {
-                    url: shot.url?,
+                    url: shot.url.or_else(|| shot.thumbnail_url.clone())?,
                     thumbnail_url: shot.thumbnail_url,
                     title: shot.title,
                 })
@@ -523,7 +524,7 @@ impl ContentProvider for CurseForgeProvider {
             .collect();
         let mut minecraft_versions = Vec::new();
         let mut loaders = Vec::new();
-        for index in std::mem::take(&mut raw.latest_files_indexes) {
+        for index in raw.latest_files_indexes {
             if !minecraft_versions.contains(&index.game_version) {
                 minecraft_versions.push(index.game_version);
             }
@@ -534,9 +535,9 @@ impl ContentProvider for CurseForgeProvider {
             }
         }
         let updated_at = raw.date_modified;
-        let kind = kind_of_class(raw.class_id);
+        let kind = kind_of_class(raw.project.class_id);
         Ok(ContentDetails {
-            project: normalize_project(raw, kind),
+            project: normalize_project(raw.project, kind),
             // Without the long text the rest of the page is still worth showing.
             description_html: description
                 .map(|response| response.data)
@@ -576,6 +577,9 @@ impl ContentProvider for CurseForgeProvider {
                 self.send_json(request, &cancellation).await?;
             let received = response.data.len();
             for file in response.data {
+                if file.mod_id != project_id || file.id == 0 {
+                    continue;
+                }
                 match self.normalize_file(file, false, &cancellation).await {
                     Ok(file) => result.push(file),
                     Err(DomainError::NotFound { .. }) => {}
@@ -606,10 +610,10 @@ impl ContentProvider for CurseForgeProvider {
         let file_id = parse_id("fileId", file_id)?;
         let request = self.request(Method::GET, &format!("mods/{project_id}/files/{file_id}"))?;
         let response: ApiResponse<RawFile> = self.send_json(request, &cancellation).await?;
-        if response.data.mod_id != project_id {
+        if response.data.mod_id != project_id || response.data.id != file_id {
             return Err(DomainError::IntegrityFailure {
                 artifact: format!("CurseForge file {file_id}"),
-                reason: "file belongs to a different project".into(),
+                reason: "response does not match the requested project and file".into(),
             });
         }
         self.normalize_file(response.data, true, &cancellation)
@@ -709,20 +713,32 @@ fn normalize_project(raw: RawProject, kind: ContentKind) -> ContentProject {
     }
 }
 
-// Optional project metadata can use an empty string for an absent URL.
-// Keep malformed non-empty URLs as errors rather than discarding them.
+fn is_download_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url
+            .host_str()
+            .is_some_and(|host| host.ends_with(".forgecdn.net"))
+}
+
+// A bad image or website must not discard the entire catalog page. Do not
+// resolve relative paths against the API endpoint or use this for downloads.
 fn optional_project_url<'de, D>(deserializer: D) -> std::result::Result<Option<Url>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    let value = Option::<String>::deserialize(deserializer)?;
-    match value {
-        None => Ok(None),
-        Some(value) if value.trim().is_empty() => Ok(None),
-        Some(value) => Url::parse(&value)
-            .map(Some)
-            .map_err(serde::de::Error::custom),
-    }
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(|text| Url::parse(text.trim()).ok())
+        .filter(|url| {
+            url.scheme() == "https"
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        }))
 }
 
 fn normalize_dependency(raw: RawDependency) -> Option<ContentDependency> {
@@ -743,15 +759,15 @@ fn normalize_dependency(raw: RawDependency) -> Option<ContentDependency> {
 }
 
 fn loaders_from_game_versions(values: &[String]) -> Vec<LoaderType> {
-    let map: HashMap<&str, LoaderType> = HashMap::from([
-        ("forge", LoaderType::Forge),
-        ("fabric", LoaderType::Fabric),
-        ("neoforge", LoaderType::NeoForge),
-        ("quilt", LoaderType::Quilt),
-    ]);
     values
         .iter()
-        .filter_map(|value| map.get(value.to_ascii_lowercase().as_str()).copied())
+        .filter_map(|value| match value.to_ascii_lowercase().as_str() {
+            "forge" => Some(LoaderType::Forge),
+            "fabric" => Some(LoaderType::Fabric),
+            "neoforge" => Some(LoaderType::NeoForge),
+            "quilt" => Some(LoaderType::Quilt),
+            _ => None,
+        })
         .collect()
 }
 
@@ -807,6 +823,15 @@ struct RawProject {
     logo: Option<RawLogo>,
     #[serde(default)]
     links: Option<RawLinks>,
+}
+
+// Search pages can contain hundreds of gallery entries and file indexes. Only
+// the details view needs them, so search skips them during deserialization.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawProjectDetails {
+    #[serde(flatten)]
+    project: RawProject,
     #[serde(default)]
     authors: Vec<RawAuthor>,
     #[serde(default)]
@@ -891,7 +916,7 @@ struct RawFile {
     hashes: Vec<RawHash>,
     file_length: u64,
     #[serde(default)]
-    download_url: Option<Url>,
+    download_url: Option<String>,
     #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]
@@ -940,20 +965,105 @@ mod tests {
         assert!(projects[2].icon_url.is_none());
     }
 
+    #[tokio::test]
+    #[ignore = "needs network access and a configured CurseForge key"]
+    async fn live_curseforge_catalog() {
+        let key = std::env::var("CHELAUNCHER_CURSEFORGE_API_KEY")
+            .expect("configure CurseForge to run this test");
+        let provider = CurseForgeProvider::new(CurseForgeApiKey::new(key).unwrap()).unwrap();
+        for kind in [
+            ContentKind::Modpack,
+            ContentKind::Mod,
+            ContentKind::ResourcePack,
+            ContentKind::ShaderPack,
+            ContentKind::World,
+        ] {
+            let mods = kind == ContentKind::Mod;
+            let response = provider
+                .search(
+                    &ContentSearchQuery {
+                        kind,
+                        text: String::new(),
+                        minecraft_version: mods.then(|| "1.21.1".to_owned()),
+                        loader: mods.then_some(LoaderType::Fabric),
+                        category: None,
+                        page: 0,
+                        page_size: 20,
+                    },
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(!response.items.is_empty());
+            assert!(response.items.iter().all(|entry| entry.kind == kind));
+        }
+    }
+
     #[test]
-    fn malformed_non_empty_project_urls_are_still_rejected() {
-        for field in ["thumbnailUrl", "url"] {
+    fn invalid_optional_urls_are_dropped_without_guessing_a_base() {
+        for value in [
+            "relative/path",
+            "/path",
+            "//example.org/image",
+            "https://",
+            "https://name:password@example.org/image",
+            "javascript:alert(1)",
+            "file:///C:/icon.png",
+            "data:text/html,test",
+        ] {
+            let logo: RawLogo = serde_json::from_value(serde_json::json!({
+                "thumbnailUrl": value, "url": value
+            }))
+            .unwrap();
+            let links: RawLinks = serde_json::from_value(serde_json::json!({
+                "websiteUrl": value
+            }))
+            .unwrap();
             assert!(
-                serde_json::from_value::<RawLogo>(serde_json::json!({ field: "relative/path" }))
-                    .is_err()
+                logo.url.is_none() && logo.thumbnail_url.is_none() && links.website_url.is_none()
             );
         }
-        assert!(
-            serde_json::from_value::<RawLinks>(
-                serde_json::json!({ "websiteUrl": "relative/path" })
+    }
+
+    #[tokio::test]
+    async fn malformed_optional_metadata_keeps_the_whole_search_page_and_valid_cover() {
+        let (_server, provider) = crate::test_support::mock_api(HashMap::from([(
+            "/v1/mods/search".into(),
+            serde_json::json!({
+                "data": [
+                    { "id": 1, "name": "First", "summary": "" },
+                    { "id": 2, "name": "Second", "summary": "",
+                      "logo": { "thumbnailUrl": "img/thumb.png", "url": "https://media.forgecdn.net/icon.png" },
+                      "links": { "websiteUrl": "/minecraft/mc-mods/example" },
+                      "screenshots": [{ "url": "img/path.jpg" }],
+                      "latestFilesIndexes": [null] },
+                    { "id": 3, "name": "Third", "summary": "", "logo": { "url": false } }
+                ],
+                "pagination": { "totalCount": 3 }
+            }),
+        )]));
+        let page = provider
+            .search(
+                &ContentSearchQuery {
+                    kind: ContentKind::Mod,
+                    text: String::new(),
+                    minecraft_version: None,
+                    loader: None,
+                    category: None,
+                    page: 0,
+                    page_size: 20,
+                },
+                CancellationToken::new(),
             )
-            .is_err()
+            .await
+            .unwrap();
+        assert_eq!((page.items.len(), page.total_count), (3, 3));
+        assert_eq!(
+            page.items[1].icon_url.as_ref().unwrap().as_str(),
+            "https://media.forgecdn.net/icon.png"
         );
+        assert!(page.items[1].project_url.is_none());
+        assert!(page.items[2].icon_url.is_none());
     }
 
     #[test]
@@ -1050,6 +1160,8 @@ mod tests {
                     "categories": [{ "id": 4473 }, { "id": 4473 }, { "id": 413, "parentCategoryId": 412 }, { "id": 1 }],
                     "screenshots": [
                         { "title": "Vaaz", "thumbnailUrl": "https://media.forgecdn.net/t.webp", "url": "https://media.forgecdn.net/a.webp" },
+                        { "title": "Thumb", "thumbnailUrl": "https://media.forgecdn.net/b.webp", "url": "relative/path" },
+                        { "title": "Relative", "url": "missing.webp" },
                         { "title": "Broken", "url": "" }
                     ],
                     "latestFilesIndexes": [
@@ -1076,7 +1188,11 @@ mod tests {
             details.categories,
             [ContentCategory::Magic, ContentCategory::Tech]
         );
-        assert_eq!(details.gallery.len(), 1);
+        assert_eq!(details.gallery.len(), 2);
+        assert_eq!(
+            details.gallery[1].url.as_str(),
+            "https://media.forgecdn.net/b.webp"
+        );
         assert_eq!(details.minecraft_versions, ["1.20.1", "1.20"]);
         assert_eq!(details.loaders, [LoaderType::Fabric]);
         assert!(details.updated_at.is_some());
@@ -1186,6 +1302,54 @@ mod tests {
     fn untrusted_filename_is_reduced_to_basename() {
         assert_eq!(safe_label("../../mods/example.jar"), "example.jar");
         assert_eq!(safe_label("C:\\temp\\example.jar"), "example.jar");
+    }
+
+    #[tokio::test]
+    async fn bad_file_links_do_not_hide_valid_releases_or_become_downloads() {
+        use crate::test_support::{mock_api, raw_file};
+        let mut broken = raw_file(1, 10, "bad.jar");
+        broken["downloadUrl"] = "files/bad.jar".into();
+        let mut absent = raw_file(1, 12, "empty.jar");
+        absent["downloadUrl"] = "  ".into();
+        let (_server, provider) = mock_api(HashMap::from([
+            (
+                "/v1/mods/1/files".into(),
+                serde_json::json!({
+                    "data": [broken, raw_file(1, 11, "ok.jar"), absent, raw_file(2, 13, "wrong.jar")],
+                    "pagination": { "totalCount": 4 }
+                }),
+            ),
+            (
+                "/v1/mods/1/files/10".into(),
+                serde_json::json!({ "data": broken }),
+            ),
+            (
+                "/v1/mods/1/files/12".into(),
+                serde_json::json!({ "data": absent }),
+            ),
+            (
+                "/v1/mods/1/files/12/download-url".into(),
+                serde_json::json!({ "data": "https://edge.forgecdn.net.evil.example/a.jar" }),
+            ),
+            (
+                "/v1/mods/1/files/14".into(),
+                serde_json::json!({ "data": raw_file(1, 15, "other.jar") }),
+            ),
+        ]));
+        let releases = provider
+            .files("1", None, None, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(releases.len(), 3);
+        assert!(releases[0].download_url.is_none());
+        assert!(releases[1].download_url.is_some());
+        assert!(releases[2].download_url.is_none());
+        for id in ["10", "12", "14"] {
+            assert!(matches!(
+                provider.file("1", id, CancellationToken::new()).await,
+                Err(DomainError::IntegrityFailure { .. })
+            ));
+        }
     }
 
     #[tokio::test]

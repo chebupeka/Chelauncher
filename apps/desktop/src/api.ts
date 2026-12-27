@@ -33,7 +33,7 @@ export type Instance = {
   state: "READY" | "INSTALLING" | "BROKEN";
   updatedAt: string;
   managedMods: InstalledMod[];
-  overrides?: { performanceFlags?: boolean };
+  overrides?: { performanceFlags?: boolean; pinnedMods?: string[]; memoryMib?: number | null; javaExecutable?: string | null; extraJvmArgs?: string[] };
 };
 
 export type InstalledMod = {
@@ -43,11 +43,24 @@ export type InstalledMod = {
   displayName: string;
   filename: string;
   enabled: boolean;
+  version?: string | null;
   manuallyInstalled?: boolean;
   requiredDependencies?: string[];
   modrinthProjectId?: string;
   modrinthVersionId?: string;
   projectName?: string;
+};
+
+export type ModPreview = {
+  sizeBytes?: number | null;
+  filename: string;
+  enabled: boolean;
+  name: string | null;
+  version: string | null;
+  modIds: string[];
+  provides: string[];
+  requires: string[];
+  iconUrl: string | null;
 };
 
 export type LoaderType = "VANILLA" | "FABRIC" | "FORGE" | "NEO_FORGE" | "QUILT";
@@ -75,7 +88,8 @@ export type BoostOptions = { engine: RenderEngine; extras: string[] };
 export type BoostCatalog = { engines: { id: RenderEngine; name: string; note: string }[]; core: BoostMod[]; extras: BoostMod[] };
 
 /** `coreBuild`: the only render core it works with; `vulkanIncompatible`: left out under VulkanMod. */
-export type BoostMod = { id: string; name: string; note: string; coreBuild: string | null; vulkanIncompatible: boolean };
+export type ProjectSupport = { slug: string; game_versions: string[]; loaders: string[] };
+export type BoostMod = { slugs: string[]; id: string; name: string; note: string; coreBuild: string | null; vulkanIncompatible: boolean };
 
 export type ContentProject = {
   provider: ContentProvider;
@@ -128,6 +142,8 @@ export type ContentFile = {
   downloadUrl: string | null;
 };
 
+export type ModUpdate = { modId: string; current: string; file: ContentFile };
+export type UpdateChoice = { modId: string; current: string; fileId: string };
 export type AiModel = { id: string; name: string; contextLength: number };
 
 export type GeneratedMod = { suggestion: string; reason: string; project: ContentProject; file: ContentFile };
@@ -147,17 +163,37 @@ export function readError(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
   if (typeof error === "object" && error !== null && "technicalDetails" in error) {
-    if ("code" in error && error.code === "AuthenticationRequired") return String(error.technicalDetails).includes("OpenRouter") ? "OpenRouter отклонил ключ. Проверьте ключ лаунчера и пересоберите его." : "Сервис CurseForge отклонил подключение. Попробуйте позже или обновите лаунчер.";
+    if ("code" in error && error.code === "AuthenticationRequired") return String(error.technicalDetails).includes("OpenRouter") ? "Не удалось подключиться к генератору. Попробуйте позже." : "CurseForge сейчас недоступен. Попробуйте Modrinth.";
     return String(error.technicalDetails).replace(/^(invalid [^:]+|incompatible selection|conflict|manual action is required|external service is unavailable): /, "");
   }
   return "Неизвестная ошибка";
 }
 
+export type VanillaMode = "LEGACY" | "CJAVA";
+
+export type FrameStats = {
+  frameCount: number;
+  durationMs: number;
+  averageFps: number;
+  p95Ms: number;
+  p99Ms: number;
+  over50Ms: number;
+  over100Ms: number;
+};
+
 export type ProcessExit = {
+  frameStats?: FrameStats | null;
+  vanilla?: {
+    mode: VanillaMode | null;
+    renderAgent: boolean;
+    lwjglFix: boolean;
+    measurement: "DISABLED" | "UNAVAILABLE" | "ACTIVE";
+  };
   code: number | null;
   success: boolean;
   logFile?: string | null;
   crashHint?: string | null;
+  diagnosis?: { modId: string; relatedId: string | null; evidence: string; recommendation: string; canDisable: boolean } | null;
   logTail?: string[];
 };
 
@@ -167,6 +203,8 @@ export type GlobalSettings = {
   instancesDirectory: string;
   memoryMib: number;
   memoryAuto?: boolean;
+  vanillaMode?: VanillaMode;
+  measureVanilla?: boolean;
   java: { mode: "AUTO" } | { mode: "CUSTOM"; executable: string };
   concurrentDownloads: number;
   checkUpdatesOnStartup: boolean;
@@ -179,15 +217,18 @@ export type LaunchOptions = { memoryAuto: boolean; memoryMib: number; gameWindow
 export type LaunchStage = "MINECRAFT" | "RESOURCES" | "JAVA" | "LOADER" | "STARTING";
 
 export type LaunchProgress = {
+  running: boolean;
   stage: LaunchStage | null;
   filesPlanned: number;
   filesDone: number;
   bytesReceived: number;
 };
 
-export type SystemMemory = { totalMib: number | null; recommendedMib: number | null };
+export type SystemMemory = { totalMib: number | null; recommendedMib: number | null; vanillaMib?: [number, number, number] | null };
 
 export type SkinModel = "CLASSIC" | "SLIM";
+
+export const inTauri = () => Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
 
 export const launcherApi = {
   profiles: () => invoke<Profile[]>("list_profiles"),
@@ -215,10 +256,10 @@ export const launcherApi = {
   deleteInstance: (instanceId: string) => invoke<void>("delete_instance", { instanceId }),
   loaderVersions: (minecraftVersion: string, loaderType: LoaderType) =>
     invoke<LoaderVersion[]>("list_loader_versions", { minecraftVersion, loaderType }),
-  launchInstance: (instanceId: string, profileId: string) =>
-    invoke<ProcessExit>("launch_instance", { instanceId, profileId }),
-  launchVersion: (minecraftVersion: string, loaderType: LoaderType, profileId: string) =>
-    invoke<ProcessExit>("launch_version", { minecraftVersion, loaderType, profileId }),
+  launchInstance: (instanceId: string, profileId: string, withoutOptimizations = false, togetherSession?: string) =>
+    invoke<ProcessExit>("launch_instance", { instanceId, profileId, withoutOptimizations, ...(togetherSession ? { togetherSession } : {}) }),
+  launchVersion: (minecraftVersion: string, loaderType: LoaderType, profileId: string, withoutOptimizations = false) =>
+    invoke<ProcessExit>("launch_version", { minecraftVersion, loaderType, profileId, withoutOptimizations }),
   cancelLaunch: () => invoke<void>("cancel_launch"),
   launchProgress: () => invoke<LaunchProgress>("launch_progress"),
   openInstanceFolder: (instanceId: string) => invoke<void>("open_instance_folder", { instanceId }),
@@ -226,10 +267,18 @@ export const launcherApi = {
     invoke<void>("open_version_folder", { minecraftVersion, loaderType }),
   openLog: (path: string) => invoke<void>("open_log", { path }),
   systemMemory: () => invoke<SystemMemory>("system_memory"),
+  setVanillaOptions: (mode: VanillaMode, measure: boolean) => invoke<void>("set_vanilla_options", { mode, measure }),
   setLaunchOptions: (options: LaunchOptions) => invoke<GlobalSettings>("set_launch_options", { options }),
+  modInventory: (instanceId: string) => invoke<ModPreview[]>("mod_inventory", { instanceId }),
   setModEnabled: (instanceId: string, modId: string, enabled: boolean) =>
     invoke<Instance>("set_mod_enabled", { instanceId, modId, enabled }),
   removeMod: (instanceId: string, modId: string) => invoke<Instance>("remove_mod", { instanceId, modId }),
+  previewUpdates: (instanceId: string) => invoke<ModUpdate[]>("preview_mod_updates", { instanceId }),
+  updateSelected: (instanceId: string, choices: UpdateChoice[]) => invoke<{instance:Instance; updated:number; skipped:string[]}>("update_selected_mods", { instanceId, choices }),
+  pinMod: (instanceId: string, modId: string, pinned: boolean) => invoke<Instance>("pin_mod", {instanceId,modId,pinned}),
+  batchMods: (instanceId: string, ids: string[], remove: boolean) => invoke<Instance>("batch_mods", {instanceId, ids, remove}),
+  installLocalJars: (instanceId: string, files: string[]) => invoke<Instance>("install_local_jars", {instanceId, files}),
+  duplicateJars: (instanceId: string) => invoke<string[][]>("duplicate_jars", {instanceId}),
   updateMods: (instanceId: string) => invoke<{ instance: Instance; updated: number; skipped: string[] }>("update_mods", { instanceId }),
   setProfileSkin: (profileId: string, png: number[], model: SkinModel) =>
     invoke<Profile>("set_profile_skin", { profileId, png, model }),
@@ -251,6 +300,7 @@ export const launcherApi = {
     invoke<string>("install_content_asset", { ...targetArgs(target), provider, projectId, fileId }),
   loaderGameVersions: (loaderType: LoaderType) => invoke<string[]>("loader_game_versions", { loaderType }),
   installFpsBoost: (instanceId: string, options: BoostOptions) => invoke<BoostReport>("install_fps_boost", { instanceId, options }),
+  fpsBoostSupport: () => invoke<ProjectSupport[]>("fps_boost_support"),
   fpsBoostMods: (loaderType: LoaderType) => invoke<BoostCatalog>("fps_boost_mods", { loaderType }),
   repairGame: (target: GameTarget, profileId: string) =>
     invoke<RepairReport>("repair_game", { ...targetArgs(target), profileId }),
@@ -262,6 +312,7 @@ export const launcherApi = {
     invoke<ContentFile[]>("list_curseforge_files", { projectId, minecraftVersion, loader }),
   installCurseforgeMod: (instanceId: string, projectId: string, fileId: string) =>
     invoke<Instance>("install_curseforge_mod", { instanceId, projectId, fileId }),
+  installModrinthPack: (projectId:string, fileId:string) => invoke<Instance>("install_modrinth_pack", {projectId,fileId}),
   installCurseforgeModpack: (projectId: string, fileId: string, displayName: string, directoryName: string) =>
     invoke<Instance>("install_curseforge_modpack", { projectId, fileId, displayName, directoryName }),
   aiConfigured: () => invoke<boolean>("ai_configured"),

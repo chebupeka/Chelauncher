@@ -224,6 +224,28 @@ impl ForgeLoaderProvider {
         Url::parse(&url).map_err(|error| DomainError::Internal(error.to_string()))
     }
 
+    /// Downloads the checksummed official installer for a separate, dedicated server.
+    pub async fn server_installer(
+        &self,
+        game: &str,
+        loader: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<PathBuf> {
+        if [game, loader].iter().any(|v| {
+            v.is_empty()
+                || v.len() > 100
+                || !v.starts_with(|c: char| c.is_ascii_digit())
+                || !v
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".+-_".contains(&c))
+        }) {
+            return Err(DomainError::Incompatible(
+                "Некорректная версия загрузчика сервера.".into(),
+            ));
+        }
+        self.download_installer(game, loader, cancellation).await
+    }
+
     async fn download_installer(
         &self,
         minecraft_version: &str,

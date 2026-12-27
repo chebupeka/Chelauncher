@@ -9,8 +9,8 @@ use chelauncher_domain::{
     launch::{LaunchPlan, LaunchStage, ProcessExit},
     profile::{Profile, Session, SkinModel},
     settings::{
-        GameWindow, GlobalSettings, JavaPreference, performance_jvm_args, recommended_memory_mib,
-        selects_garbage_collector,
+        GameWindow, GlobalSettings, JavaPreference, JvmProfile, VanillaMode, performance_jvm_args,
+        recommended_memory_mib, selects_garbage_collector, vanilla_memory_mib,
     },
 };
 use chrono::Utc;
@@ -18,10 +18,10 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::{
-    AuthenticationProvider, InstanceAssetManager, InstanceRepository, JavaRequirement,
-    JavaRuntimeManager, LaunchPlanner, LaunchProgress, LaunchRequest, LoaderInstallRequest,
-    LoaderRegistry, MinecraftInstaller, MinecraftMetadataProvider, ProcessRunner,
-    ProfileRepository, SettingsRepository,
+    AssetVerification, AuthenticationProvider, InstanceAssetManager, InstanceRepository,
+    JavaRequirement, JavaRuntime, JavaRuntimeManager, LaunchPlanner, LaunchProgress, LaunchRequest,
+    LoaderInstallRequest, LoaderRegistry, MinecraftInstaller, MinecraftMetadataProvider,
+    ProcessRunner, ProfileRepository, SettingsRepository,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +187,61 @@ impl InstanceService {
             })
     }
 
+    /// Called only from the local settings panel under the instance write guard.
+    pub async fn set_runtime(
+        &self,
+        id: Uuid,
+        memory: Option<u32>,
+        java: Option<String>,
+        args: Vec<String>,
+        total: Option<u64>,
+    ) -> Result<InstanceManifest> {
+        let mut instance = self.get(id).await?;
+        if memory.is_some_and(|m| {
+            !(1024..=131_072).contains(&m)
+                || total.is_some_and(|n| u64::from(m) > n.saturating_sub(1024))
+        }) {
+            return Err(DomainError::Conflict(
+                "Выделите от 1024 МБ и оставьте не менее 1024 МБ системе.".into(),
+            ));
+        }
+        if let Some(path) = &java {
+            let path = std::path::Path::new(path);
+            if !path.is_absolute()
+                || !path.file_name().and_then(|n| n.to_str()).is_some_and(|s| {
+                    matches!(
+                        s.to_ascii_lowercase().as_str(),
+                        "java" | "java.exe" | "javaw.exe"
+                    )
+                })
+                || !path.is_file()
+            {
+                return Err(DomainError::Conflict(
+                    "Выберите существующий исполняемый файл Java.".into(),
+                ));
+            }
+        }
+        if args.len() > 64
+            || args.iter().any(|a| {
+                !a.starts_with('-')
+                    || a.len() > 512
+                    || a.chars().any(char::is_control)
+                    || a.to_ascii_lowercase().starts_with("-xmx")
+                    || a.starts_with("-XX:MaxHeapSize=")
+            })
+        {
+            return Err(DomainError::Conflict(
+                "Введите параметры JVM через пробел. Для -Xmx используйте поле памяти.".into(),
+            ));
+        }
+        instance.overrides.memory_mib = memory;
+        instance.overrides.java_executable = java;
+        instance.overrides.extra_jvm_args = args;
+        instance.updated_at = chrono::Utc::now();
+        self.repository.save_manifest(&instance).await?;
+        Ok(instance)
+    }
+
     pub async fn delete(&self, id: Uuid) -> Result<()> {
         self.repository.delete(id).await
     }
@@ -220,6 +275,15 @@ impl SettingsService {
         settings.validate(None)?;
         self.repository.save(&settings).await?;
         Ok(settings)
+    }
+
+    /// The play screen saves just this selection. Do not commit unrelated
+    /// settings the player is still editing in the settings tab.
+    pub async fn set_vanilla_options(&self, mode: VanillaMode, measure: bool) -> Result<()> {
+        let mut settings = self.repository.load().await?;
+        settings.vanilla_mode = mode;
+        settings.measure_vanilla = measure;
+        self.repository.save(&settings).await
     }
 
     pub async fn set_launch_options(&self, options: LaunchOptions) -> Result<GlobalSettings> {
@@ -288,6 +352,32 @@ pub struct LaunchService {
     dependencies: LaunchServiceDependencies,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchIntent {
+    Play,
+    Repair,
+    WithoutOptimizations,
+    Benchmark(VanillaMode),
+}
+
+impl LaunchIntent {
+    fn normal_vanilla(self, loader: LoaderType) -> bool {
+        self == Self::Play && loader == LoaderType::Vanilla
+    }
+
+    fn vanilla_mode(self, loader: LoaderType, selected: VanillaMode) -> VanillaMode {
+        if let Self::Benchmark(mode) = self
+            && loader == LoaderType::Vanilla
+        {
+            mode
+        } else if self.normal_vanilla(loader) {
+            selected
+        } else {
+            VanillaMode::Legacy
+        }
+    }
+}
+
 impl LaunchService {
     pub fn new(dependencies: LaunchServiceDependencies) -> Self {
         Self { dependencies }
@@ -297,13 +387,21 @@ impl LaunchService {
         &self,
         instance_id: Uuid,
         profile_id: Uuid,
+        intent: LaunchIntent,
         cancellation: CancellationToken,
     ) -> Result<LaunchPlan> {
         let instance = self.load_instance(instance_id).await?;
         let settings = self.dependencies.settings.load().await?;
         let directory = settings.instances_directory.join(&instance.directory_name);
-        self.prepare_manifest(instance, profile_id, settings, directory, cancellation)
-            .await
+        self.prepare_manifest(
+            instance,
+            profile_id,
+            settings,
+            directory,
+            intent,
+            cancellation,
+        )
+        .await
     }
 
     /// Prepares an official version without creating a library instance.
@@ -312,6 +410,7 @@ impl LaunchService {
         minecraft_version: String,
         loader_type: LoaderType,
         profile_id: Uuid,
+        intent: LaunchIntent,
         cancellation: CancellationToken,
     ) -> Result<LaunchPlan> {
         let loader = self
@@ -323,8 +422,80 @@ impl LaunchService {
             .quick_launch_directory
             .join(&instance.directory_name);
         let settings = self.dependencies.settings.load().await?;
-        self.prepare_manifest(instance, profile_id, settings, directory, cancellation)
-            .await
+        self.prepare_manifest(
+            instance,
+            profile_id,
+            settings,
+            directory,
+            intent,
+            cancellation,
+        )
+        .await
+    }
+
+    async fn prepare_java(
+        &self,
+        instance: &mut InstanceManifest,
+        settings: GlobalSettings,
+        vanilla_mode: VanillaMode,
+        major: u16,
+        cancellation: CancellationToken,
+    ) -> Result<(JavaRuntime, u32)> {
+        let custom_java = effective_java_executable(instance, &settings.java);
+        // Global options go first so per-instance arguments can still override them.
+        let mut jvm_args = settings.extra_jvm_args;
+        jvm_args.append(&mut instance.overrides.extra_jvm_args);
+        let memory_mib = instance.overrides.memory_mib.unwrap_or_else(|| {
+            match self.dependencies.physical_memory_mib.get() {
+                Some(&total) if settings.memory_auto => {
+                    if vanilla_mode != VanillaMode::Legacy
+                        && !jvm_args
+                            .iter()
+                            .any(|a| a.starts_with("-Xms") || a.starts_with("-XX:InitialHeapSize="))
+                    {
+                        vanilla_memory_mib(total, major)
+                    } else {
+                        recommended_memory_mib(total)
+                    }
+                }
+                _ => settings.memory_mib,
+            }
+        });
+        if instance.overrides.performance_flags && !selects_garbage_collector(&jvm_args) {
+            jvm_args.extend(performance_jvm_args(memory_mib));
+        }
+        let probe_profile = (vanilla_mode != VanillaMode::Legacy).then(|| {
+            JvmProfile::for_vanilla(
+                vanilla_mode,
+                major,
+                memory_mib,
+                std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+                &jvm_args,
+            )
+        });
+        let java = self
+            .dependencies
+            .java
+            .resolve(
+                JavaRequirement {
+                    major,
+                    minecraft_version: &instance.minecraft_version,
+                    loader: &instance.loader,
+                    probe_profile,
+                },
+                custom_java.as_deref(),
+                cancellation,
+            )
+            .await?;
+        jvm_args.extend(
+            java.tested_profile
+                .arguments()
+                .iter()
+                .copied()
+                .map(String::from),
+        );
+        instance.overrides.extra_jvm_args = jvm_args;
+        Ok((java, memory_mib))
     }
 
     async fn prepare_manifest(
@@ -333,16 +504,23 @@ impl LaunchService {
         profile_id: Uuid,
         settings: GlobalSettings,
         instance_directory: PathBuf,
+        intent: LaunchIntent,
         cancellation: CancellationToken,
     ) -> Result<LaunchPlan> {
         let mut instance = instance;
+        let vanilla_mode = intent.vanilla_mode(instance.loader.loader_type, settings.vanilla_mode);
+        let assets = if vanilla_mode == VanillaMode::Legacy {
+            AssetVerification::Full
+        } else {
+            AssetVerification::ReuseVerified
+        };
         let profile = self.load_profile(profile_id).await?;
         let progress = &self.dependencies.progress;
         progress.stage(LaunchStage::Minecraft);
         let installation = self
             .dependencies
             .minecraft
-            .install(&instance.minecraft_version, cancellation.clone())
+            .install(&instance.minecraft_version, assets, cancellation.clone())
             .await?;
         let game_directory = instance_directory.join("minecraft");
         progress.stage(LaunchStage::Resources);
@@ -350,18 +528,19 @@ impl LaunchService {
             .instance_assets
             .prepare(&installation, &game_directory, cancellation.clone())
             .await?;
-        let custom_java = effective_java_executable(&instance, &settings.java);
+        instance
+            .overrides
+            .extra_game_args
+            .extend(settings.game_window.game_args());
+        let measure_vanilla =
+            settings.measure_vanilla && intent.normal_vanilla(instance.loader.loader_type);
         progress.stage(LaunchStage::Java);
-        let java = self
-            .dependencies
-            .java
-            .resolve(
-                JavaRequirement {
-                    major: installation.required_java_major,
-                    minecraft_version: &instance.minecraft_version,
-                    loader: &instance.loader,
-                },
-                custom_java.as_deref(),
+        let (java, memory_mib) = self
+            .prepare_java(
+                &mut instance,
+                settings,
+                vanilla_mode,
+                installation.required_java_major,
                 cancellation.clone(),
             )
             .await?;
@@ -370,23 +549,6 @@ impl LaunchService {
             .authentication
             .create_session(&profile)
             .await?;
-        let memory_mib = instance.overrides.memory_mib.unwrap_or_else(|| {
-            match self.dependencies.physical_memory_mib.get() {
-                Some(&total) if settings.memory_auto => recommended_memory_mib(total),
-                _ => settings.memory_mib,
-            }
-        });
-        // Global options go first so per-instance arguments can still override them.
-        let mut jvm_args = settings.extra_jvm_args.clone();
-        jvm_args.append(&mut instance.overrides.extra_jvm_args);
-        if instance.overrides.performance_flags && !selects_garbage_collector(&jvm_args) {
-            jvm_args.extend(performance_jvm_args(memory_mib));
-        }
-        instance.overrides.extra_jvm_args = jvm_args;
-        instance
-            .overrides
-            .extra_game_args
-            .extend(settings.game_window.game_args());
         progress.stage(LaunchStage::Loader);
         let loader = self
             .dependencies
@@ -409,6 +571,8 @@ impl LaunchService {
                 session: &session,
                 java: &java,
                 memory_mib,
+                vanilla_mode,
+                measure_vanilla,
                 installation: &installation,
                 loader: &loader,
                 game_directory: &game_directory,
@@ -423,7 +587,12 @@ impl LaunchService {
         cancellation: CancellationToken,
     ) -> Result<ProcessExit> {
         let plan = self
-            .prepare(instance_id, profile_id, cancellation.clone())
+            .prepare(
+                instance_id,
+                profile_id,
+                LaunchIntent::Play,
+                cancellation.clone(),
+            )
             .await?;
         self.dependencies.runner.run(&plan, cancellation).await
     }
@@ -440,6 +609,7 @@ impl LaunchService {
                 minecraft_version,
                 loader_type,
                 profile_id,
+                LaunchIntent::Play,
                 cancellation.clone(),
             )
             .await?;

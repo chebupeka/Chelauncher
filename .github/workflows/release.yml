@@ -11,6 +11,8 @@ permissions:
 jobs:
   release-windows:
     runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: '1.94.1'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,6 +29,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: clippy,rustfmt
 
       - name: Install frontend dependencies
@@ -42,11 +45,17 @@ jobs:
             throw "Tag $env:RELEASE_TAG does not match tauri.conf.json version $($config.version)"
           }
 
-      - name: Verify release candidate
-        run: |
-          cargo fmt --all -- --check
-          cargo test --workspace --release --locked --no-fail-fast
-          cargo clippy --workspace --all-targets --release --locked -- -D warnings
+      - name: Test frontend
+        run: pnpm --dir apps/desktop run test
+
+      - name: Verify formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Rust tests
+        run: cargo test --workspace --release --locked --no-fail-fast
+
+      - name: Run strict Rust analysis
+        run: cargo clippy --workspace --all-targets --release --locked -- -D warnings
 
       - name: Build Windows setup and downloader
         shell: pwsh
@@ -71,6 +80,17 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         shell: pwsh
         run: |
+          # A manually packaged NSIS release may already be live by the time the build finishes.
+          $existing = gh release view $env:RELEASE_TAG --repo $env:CHELAUNCHER_RELEASE_REPOSITORY --json isDraft,assets 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $release = $existing | ConvertFrom-Json
+            $files = @($release.assets | Where-Object { $_.state -eq 'uploaded' -and $_.size -gt 0 } | ForEach-Object name)
+            if ($release.isDraft -or 'Chelauncher-Setup.exe' -notin $files -or 'Chelauncher-Downloader.exe' -notin $files) {
+              throw "Release $env:RELEASE_TAG already exists but is incomplete."
+            }
+            Write-Host "Release $env:RELEASE_TAG already contains both Windows downloads."
+            exit 0
+          }
           $flags = @('--latest', '--title', "Chelauncher $env:RELEASE_TAG", '--repo', $env:CHELAUNCHER_RELEASE_REPOSITORY)
           if ($env:CHELAUNCHER_RELEASE_REPOSITORY -eq $env:GITHUB_REPOSITORY) {
             $flags += '--verify-tag'

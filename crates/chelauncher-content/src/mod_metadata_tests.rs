@@ -34,7 +34,12 @@ fn fabric_jar(json: &serde_json::Value) -> Vec<u8> {
 }
 
 fn parse(bytes: Vec<u8>, loader: LoaderType) -> Option<JarMetadata> {
-    parse_archive(&mut ZipArchive::new(Cursor::new(bytes)).unwrap(), loader, 0)
+    parse_archive(
+        &mut ZipArchive::new(Cursor::new(bytes)).unwrap(),
+        loader,
+        0,
+        Side::Client,
+    )
 }
 
 fn fabric_mod(json: &serde_json::Value) -> JarMetadata {
@@ -1610,7 +1615,7 @@ async fn hand_placed_copy_counts_as_installed() {
         json!([mr_version("AANobbMI", "sv", "sodium-mr.jar", &[])]),
     );
     let (_api, _provider, sources) = mock_sources(routes);
-    let error = installer
+    let unchanged = installer
         .install_mod(
             &sources,
             instance.id,
@@ -1620,8 +1625,8 @@ async fn hand_placed_copy_counts_as_installed() {
             CancellationToken::new(),
         )
         .await
-        .unwrap_err();
-    assert_eq!(conflict(error), crate::install::ALREADY_INSTALLED);
+        .unwrap();
+    assert_eq!(unchanged, instance);
     assert_eq!(store.get(instance.id).await.unwrap().unwrap(), instance);
     assert!(!mods.join("sodium-mr.jar").exists());
 }
@@ -1792,7 +1797,7 @@ async fn title_with_loader_list_is_the_same_project() {
         .unwrap();
     assert_eq!(result.managed_mods.len(), 2);
     assert_eq!(result.managed_mods[1].required_dependencies, [cloth_id]);
-    let error = installer
+    let unchanged = installer
         .install_mod(
             &sources,
             instance.id,
@@ -1802,8 +1807,9 @@ async fn title_with_loader_list_is_the_same_project() {
             CancellationToken::new(),
         )
         .await
-        .unwrap_err();
-    assert_eq!(conflict(error), crate::install::ALREADY_INSTALLED);
+        .unwrap();
+    assert_eq!(unchanged, result);
+    assert_eq!(store.get(instance.id).await.unwrap().unwrap(), result);
 }
 
 // «Обновить все» with real JAR bytes: the old files are in place, the site offers newer ones.

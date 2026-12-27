@@ -87,6 +87,28 @@ pub(crate) async fn expand_dependencies_except(
     rejected: &HashSet<String>,
     cancellation: &CancellationToken,
 ) -> Result<()> {
+    expand_from(
+        sources,
+        planned,
+        0,
+        installed,
+        target,
+        rejected,
+        cancellation,
+    )
+    .await
+}
+
+/// Expand only the newly added files. Earlier rows may already carry additional JAR links.
+pub(crate) async fn expand_from(
+    sources: &ContentSources,
+    planned: &mut Vec<PlannedMod>,
+    mut index: usize,
+    installed: &[InstalledMod],
+    target: FileTarget<'_>,
+    rejected: &HashSet<String>,
+    cancellation: &CancellationToken,
+) -> Result<()> {
     let known = Installed::new(installed);
     // Aliases send a dependency key from one site to the project that satisfies it.
     let mut aliases: BTreeMap<String, String> = BTreeMap::new();
@@ -95,7 +117,6 @@ pub(crate) async fn expand_dependencies_except(
         aliases.insert(item.key(), item.key());
         names.insert(project_name_key(&item.project_name), item.key());
     }
-    let mut index = 0;
     while index < planned.len() {
         let provider = planned[index].file.provider.clone();
         let dependencies = planned[index]
@@ -112,6 +133,15 @@ pub(crate) async fn expand_dependencies_except(
                     "dependency resolution cancelled".into(),
                 ));
             }
+            let linked_file = match (provider.as_str(), dependency.as_str(), linked.as_deref()) {
+                ("modrinth", "", Some(version)) => {
+                    Some(sources.linked_version(version, cancellation).await?)
+                }
+                _ => None,
+            };
+            let dependency = linked_file
+                .as_ref()
+                .map_or(dependency, |file| file.project_id.clone());
             let key = format!("{provider}:{dependency}");
             if let Some(found) = known.keys.get(&key).or_else(|| aliases.get(&key)) {
                 requires.push(found.clone());
@@ -127,9 +157,23 @@ pub(crate) async fn expand_dependencies_except(
             }
             let mut project = project;
             project.kind = ContentKind::Mod;
-            let linked = linked.as_deref();
-            let pinned = pinned_file(&source, &dependency, linked, target, rejected, cancellation);
-            let (file, project_name) = match pinned.await {
+            let pinned = if let Some(file) = linked_file {
+                (file.download_url.is_some()
+                    && crate::sources::fits(&file, target)
+                    && !rejected.contains(&candidate_key(&file)))
+                .then_some(file)
+            } else {
+                pinned_file(
+                    &source,
+                    &dependency,
+                    linked.as_deref(),
+                    target,
+                    rejected,
+                    cancellation,
+                )
+                .await
+            };
+            let (file, project_name) = match pinned {
                 Some(file) => (file, project.name.clone()),
                 None => sources
                     .file_anywhere(&source, &project, target, cancellation)
@@ -150,9 +194,14 @@ pub(crate) async fn expand_dependencies_except(
             aliases.insert(key, resolved.clone());
             aliases.insert(resolved.clone(), resolved.clone());
             names.insert(name, resolved.clone());
-            requires.push(resolved);
-            planned.push(item);
+            requires.push(resolved.clone());
+            if !planned.iter().any(|p| p.key() == resolved) {
+                planned.push(item);
+            }
         }
+        requires.retain(|key| key != &planned[index].key());
+        requires.sort_unstable();
+        requires.dedup();
         planned[index].requires = requires;
         index += 1;
     }

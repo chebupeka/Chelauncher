@@ -12,17 +12,19 @@ use chelauncher_domain::{
 };
 use chelauncher_platform::safe_path::checked_join;
 use chrono::Utc;
-use serde::Serialize;
+use futures_util::{StreamExt, TryStreamExt, stream};
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    CurseForgeInstaller, check_cancelled, enabled_projects, file_record, io_error,
+    CurseForgeInstaller, ModWrite, PARALLEL_PACK_LOOKUPS, check_cancelled, file_record, io_error,
+    jar_dependencies::LocalLinks,
     mod_metadata::{self, InstalledJar, JarMetadata, NewJar},
-    numeric_id, read_staged, reject_incompatible, validate_mod_filename, validate_mod_target,
+    numeric_id, validate_mod_filename, validate_mod_target,
 };
 use crate::{
-    planner::{PlannedMod, candidate_key, expand_dependencies},
+    planner::{PlannedMod, candidate_key},
     sources::{ContentSources, FileTarget, same_release},
 };
 
@@ -38,14 +40,132 @@ pub struct ModUpdateReport {
     pub skipped: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePreview {
+    pub mod_id: Uuid,
+    pub current: String,
+    pub file: ContentFile,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateChoice {
+    pub mod_id: Uuid,
+    pub current: String,
+    pub file_id: String,
+}
+
 impl CurseForgeInstaller {
+    pub async fn pin_mod(
+        &self,
+        instance_id: Uuid,
+        mod_id: Uuid,
+        pinned: bool,
+    ) -> Result<InstanceManifest> {
+        let _commit = self.lock_manifest(instance_id).await;
+        let mut instance = self.managed_instance(instance_id).await?;
+        let i = mod_index(&instance, mod_id)?;
+        if file_key(&instance.managed_mods[i]).is_none() {
+            return Err(DomainError::Conflict(
+                "У локального мода нет обновлений из каталога.".into(),
+            ));
+        }
+        instance.overrides.pinned_mods.retain(|id| *id != mod_id);
+        if pinned {
+            instance.overrides.pinned_mods.push(mod_id);
+        }
+        instance.updated_at = Utc::now();
+        self.repository.save_manifest(&instance).await?;
+        Ok(instance)
+    }
+
+    pub async fn preview_updates(
+        &self,
+        sources: &ContentSources,
+        id: Uuid,
+        cancellation: CancellationToken,
+    ) -> Result<Vec<UpdatePreview>> {
+        let instance = self.managed_instance(id).await?;
+        let target = FileTarget {
+            minecraft_version: &instance.minecraft_version,
+            loader: Some(instance.loader.loader_type),
+        };
+        Ok(newer_files(sources, &instance, target, &cancellation)
+            .await?
+            .into_iter()
+            .map(|u| UpdatePreview {
+                mod_id: u.mod_id,
+                current: u.old_file,
+                file: u.file,
+            })
+            .collect())
+    }
+
+    /// Check the entire selection against the graph *after* disabling it. This also handles cycles.
+    pub async fn disable_mods(&self, id: Uuid, ids: &[Uuid]) -> Result<InstanceManifest> {
+        let _commit = self.lock_manifest(id).await;
+        let mut instance = self.managed_instance(id).await?;
+        let links = LocalLinks::read(&instance, &self.installed_jars(&instance).await?);
+        let mods = self.mods_directory(&instance)?;
+        let mut moves = Vec::new();
+        for mod_id in unique_selection(ids)? {
+            let item = &instance.managed_mods[mod_index(&instance, mod_id)?];
+            if !item.enabled {
+                continue;
+            }
+            if let Some(client) = instance
+                .managed_mods
+                .iter()
+                .find(|m| {
+                    m.enabled && !ids.contains(&m.id) && m.required_dependencies.contains(&mod_id)
+                })
+                .map(|m| m.display_name.as_str())
+                .or_else(|| links.required_by(mod_id, false, ids))
+            {
+                return Err(DomainError::Conflict(format!(
+                    "«{}» нужен для «{client}». Добавьте его к выделению.",
+                    item.display_name
+                )));
+            }
+            let target = file_path(&mods, &item.filename, false)?;
+            if tokio::fs::try_exists(&target).await.map_err(io_error)? {
+                return Err(DomainError::Conflict(format!(
+                    "Уже существует отключённая копия {}.",
+                    item.filename
+                )));
+            }
+            moves.push((file_path(&mods, &item.filename, true)?, target));
+        }
+        let mut parked = Vec::new();
+        for (src, dst) in moves {
+            if let Err(e) = tokio::fs::rename(&src, &dst).await {
+                restore(&parked).await;
+                return Err(io_error(e));
+            }
+            parked.push((src, dst));
+        }
+        for item in &mut instance.managed_mods {
+            if item.enabled && ids.contains(&item.id) {
+                item.enabled = false;
+                instance.changes.disabled_mods.push(item.id);
+            }
+        }
+        instance.updated_at = Utc::now();
+        if let Err(e) = self.repository.save_manifest(&instance).await {
+            restore(&parked).await;
+            return Err(e);
+        }
+        Ok(instance)
+    }
+
     pub async fn set_mod_enabled(
         &self,
         instance_id: Uuid,
         mod_id: Uuid,
         enabled: bool,
     ) -> Result<InstanceManifest> {
-        let _commit = self.commit_lock.lock().await;
+        let _commit = self.lock_manifest(instance_id).await;
         let mut instance = self.managed_instance(instance_id).await?;
         let index = mod_index(&instance, mod_id)?;
         if instance.managed_mods[index].enabled == enabled {
@@ -71,6 +191,8 @@ impl CurseForgeInstaller {
                 )));
             }
         }
+        LocalLinks::read(&instance, &self.installed_jars(&instance).await?)
+            .check_toggle(mod_id, enabled)?;
         let mods = self.mods_directory(&instance)?;
         let record = &instance.managed_mods[index];
         let current = file_path(&mods, &record.filename, record.enabled)?;
@@ -93,18 +215,29 @@ impl CurseForgeInstaller {
 
     /// Removes a mod and the automatically added dependencies nothing else needs anymore.
     pub async fn remove_mod(&self, instance_id: Uuid, mod_id: Uuid) -> Result<InstanceManifest> {
-        let _commit = self.commit_lock.lock().await;
+        self.remove_mods(instance_id, &[mod_id]).await
+    }
+    pub async fn remove_mods(&self, instance_id: Uuid, ids: &[Uuid]) -> Result<InstanceManifest> {
+        let _commit = self.lock_manifest(instance_id).await;
         let mut instance = self.managed_instance(instance_id).await?;
-        mod_index(&instance, mod_id)?;
-        let dependants = mod_names(&instance, |item| {
-            item.required_dependencies.contains(&mod_id)
-        });
-        if !dependants.is_empty() {
-            return Err(DomainError::Conflict(format!(
-                "Этот мод нужен для: {dependants}. Сначала удалите их."
-            )));
+        let mut removed = unique_selection(ids)?;
+        let links = LocalLinks::read(&instance, &self.installed_jars(&instance).await?);
+        for &mod_id in &removed {
+            mod_index(&instance, mod_id)?;
+            let dependants = mod_names(&instance, |item| {
+                !removed.contains(&item.id) && item.required_dependencies.contains(&mod_id)
+            });
+            if !dependants.is_empty() {
+                return Err(DomainError::Conflict(format!(
+                    "Этот мод нужен для: {dependants}. Сначала удалите их."
+                )));
+            }
+            if let Some(client) = links.required_by(mod_id, true, &removed) {
+                return Err(DomainError::Conflict(format!(
+                    "Этот мод нужен для «{client}». Сначала удалите его."
+                )));
+            }
         }
-        let mut removed = vec![mod_id];
         loop {
             // Only dependencies the launcher added go along; mods a pack author chose stay,
             // including those of packs installed before they were marked as chosen.
@@ -112,6 +245,7 @@ impl CurseForgeInstaller {
                 !item.manually_installed
                     && instance.changes.added_mods.contains(&item.id)
                     && !removed.contains(&item.id)
+                    && links.required_by(item.id, true, &removed).is_none()
                     && instance
                         .managed_mods
                         .iter()
@@ -139,7 +273,7 @@ impl CurseForgeInstaller {
         {
             let path = file_path(&mods, &item.filename, item.enabled)?;
             let mut parking = path.clone().into_os_string();
-            parking.push(".removing");
+            parking.push(format!(".{}.removing", Uuid::new_v4()));
             match tokio::fs::rename(&path, &parking).await {
                 Ok(()) => parked.push((path, PathBuf::from(parking))),
                 // A file the player already deleted by hand only needs its record removed.
@@ -150,6 +284,10 @@ impl CurseForgeInstaller {
                 }
             }
         }
+        instance
+            .overrides
+            .pinned_mods
+            .retain(|id| !removed.contains(id));
         instance
             .managed_mods
             .retain(|item| !removed.contains(&item.id));
@@ -179,12 +317,23 @@ impl CurseForgeInstaller {
         instance_id: Uuid,
         cancellation: CancellationToken,
     ) -> Result<ModUpdateReport> {
+        self.update_selected(sources, instance_id, None, cancellation)
+            .await
+    }
+
+    pub async fn update_selected(
+        &self,
+        sources: &ContentSources,
+        instance_id: Uuid,
+        selection: Option<&[UpdateChoice]>,
+        cancellation: CancellationToken,
+    ) -> Result<ModUpdateReport> {
         let snapshot = self.managed_instance(instance_id).await?;
         let target = FileTarget {
             minecraft_version: &snapshot.minecraft_version,
             loader: Some(snapshot.loader.loader_type),
         };
-        let updates = newer_files(sources, &snapshot, target, &cancellation).await?;
+        let updates = selected_files(sources, &snapshot, target, selection, &cancellation).await?;
         if updates.is_empty() {
             return Ok(ModUpdateReport {
                 instance: snapshot,
@@ -200,33 +349,35 @@ impl CurseForgeInstaller {
                 requires: Vec::new(),
             })
             .collect::<Vec<_>>();
-        expand_dependencies(
-            sources,
-            &mut planned,
-            &snapshot.managed_mods,
-            target,
-            &cancellation,
-        )
-        .await?;
-        let downloads = planned
-            .iter()
-            .map(|item| item.file.clone())
-            .collect::<Vec<_>>();
-        reject_incompatible(&downloads, &enabled_projects(&snapshot))?;
-        let providers = ["curseforge", "modrinth"]
-            .into_iter()
-            .filter(|provider| downloads.iter().any(|file| file.provider == *provider))
-            .map(|provider| sources.get(provider))
-            .collect::<Result<Vec<_>>>()?;
         let stage = self.stage()?;
         let prepared = stage.path().join("mods");
-        self.download_files(&providers, &downloads, &prepared, cancellation.clone())
+        let rejected = std::collections::HashSet::new();
+        let staged = self
+            .stage_plan(
+                &mut planned,
+                super::jar_dependencies::Stage {
+                    sources,
+                    snapshot: &snapshot,
+                    limits: super::PlanLimits {
+                        target,
+                        forbidden_projects: &[],
+                        rejected: &rejected,
+                    },
+                    directory: &prepared,
+                    cancellation: &cancellation,
+                    updating: true,
+                },
+            )
             .await?;
-        let staged = read_staged(&prepared, &downloads, snapshot.loader.loader_type).await?;
 
-        let _commit = self.commit_lock.lock().await;
+        let _commit = self.lock_manifest(instance_id).await;
         let mut instance = self.managed_instance(instance_id).await?;
         let mods = self.mods_directory(&instance)?;
+        if instance.updated_at != snapshot.updated_at {
+            return Err(DomainError::Conflict(
+                "Сборка изменилась во время загрузки. Повторите проверку.".into(),
+            ));
+        }
         // Nothing is on disk yet: updates the loader would refuse are dropped before any change.
         let installed = self.installed_jars(&instance).await?;
         let (updates, mut planned, skipped) =
@@ -238,7 +389,8 @@ impl CurseForgeInstaller {
                 skipped,
             });
         }
-        let mut replaced = 0;
+        super::jar_dependencies::check_current(&instance, &mut planned, &staged, &installed)?;
+        let mut writes = Vec::with_capacity(planned.len());
         for update in &updates {
             check_cancelled(&cancellation)?;
             let Some(record) = instance.managed_mods.iter_mut().find(|item| {
@@ -247,32 +399,22 @@ impl CurseForgeInstaller {
                 // Removed or changed while downloading; leave it as the player set it.
                 continue;
             };
-            replace_file(&mods, &prepared, record, &update.file).await?;
-            replaced += 1;
+            writes.push(ModWrite {
+                filename: &update.file.filename,
+                previous: Some(file_path(&mods, &record.filename, record.enabled)?),
+                enabled: record.enabled,
+            });
+            update_record(record, &update.file)?;
         }
+        let replaced = writes.len();
 
         let additions = planned.split_off(updates.len());
-        let new_records = additions
-            .iter()
-            .map(|item| {
-                let mut record = file_record(&item.file, Uuid::new_v4())?;
-                record.project_name = Some(item.project_name.clone());
-                Ok(record)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        instance
-            .changes
-            .added_mods
-            .extend(new_records.iter().map(|item| item.id));
-        instance.managed_mods.extend(new_records);
+        register_additions(&mut instance, &additions)?;
         relink_dependencies(&mut instance, &updates, &planned, &additions);
         instance.updated_at = Utc::now();
-        let addition_files = additions
-            .iter()
-            .map(|item| item.file.clone())
-            .collect::<Vec<_>>();
+        writes.extend(additions.iter().map(|item| ModWrite::added(&item.file)));
         let instance = self
-            .commit_mod_files(instance, &addition_files, &prepared, &cancellation)
+            .commit_mod_files(instance, &writes, &prepared, &cancellation)
             .await?;
         Ok(ModUpdateReport {
             instance,
@@ -342,7 +484,7 @@ impl CurseForgeInstaller {
         Ok(instance)
     }
 
-    fn mods_directory(&self, instance: &InstanceManifest) -> Result<PathBuf> {
+    pub(super) fn mods_directory(&self, instance: &InstanceManifest) -> Result<PathBuf> {
         Ok(
             checked_join(&self.instances_root, Path::new(&instance.directory_name))?
                 .join("minecraft/mods"),
@@ -365,6 +507,77 @@ fn file_key(record: &InstalledMod) -> Option<String> {
         .or_else(|| record.file_id.map(|id| id.to_string()))
 }
 
+/// Resolve a reviewed selection against a snapshot. All checks precede any download.
+async fn selected_files(
+    sources: &ContentSources,
+    snapshot: &InstanceManifest,
+    target: FileTarget<'_>,
+    selection: Option<&[UpdateChoice]>,
+    cancellation: &CancellationToken,
+) -> Result<Vec<ModUpdate>> {
+    let Some(choices) = selection else {
+        return newer_files(sources, snapshot, target, cancellation).await;
+    };
+    unique_selection(&choices.iter().map(|c| c.mod_id).collect::<Vec<_>>())?;
+    let lookups = choices
+        .iter()
+        .map(|choice| async {
+            let item = &snapshot.managed_mods[mod_index(snapshot, choice.mod_id)?];
+            if snapshot.overrides.pinned_mods.contains(&item.id)
+                || file_key(item).as_ref() != Some(&choice.current)
+                || choice.current == choice.file_id
+            {
+                return Err(DomainError::Conflict(
+                    "Версия изменилась или закреплена. Проверьте обновления ещё раз.".into(),
+                ));
+            }
+            let key = item.project_key().ok_or_else(|| {
+                DomainError::Conflict("Локальный мод не связан с каталогом.".into())
+            })?;
+            let (provider, project) = key
+                .split_once(':')
+                .ok_or_else(|| DomainError::Internal("project key".into()))?;
+            if !choice
+                .file_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                || choice.file_id.is_empty()
+                || choice.file_id.len() > 128
+            {
+                return Err(DomainError::Conflict("Некорректная версия мода.".into()));
+            }
+            let file = sources
+                .get(provider)?
+                .file(project, &choice.file_id, cancellation.clone())
+                .await?;
+            if file.provider != provider
+                || file.project_id != project
+                || file.file_id != choice.file_id
+                || !crate::sources::fits(&file, target)
+                || file.download_url.is_none()
+            {
+                return Err(DomainError::Conflict(format!(
+                    "Неподходящий файл для «{}».",
+                    item.display_name
+                )));
+            }
+            Ok(ModUpdate {
+                mod_id: item.id,
+                old_file: choice.current.clone(),
+                project_name: item
+                    .project_name
+                    .clone()
+                    .unwrap_or_else(|| item.display_name.clone()),
+                file,
+            })
+        })
+        .collect::<Vec<_>>();
+    stream::iter(lookups)
+        .buffered(PARALLEL_PACK_LOOKUPS)
+        .try_collect::<Vec<_>>()
+        .await
+}
+
 /// Newest fitting file per tracked mod, when it is newer than the installed one.
 async fn newer_files(
     sources: &ContentSources,
@@ -372,46 +585,57 @@ async fn newer_files(
     target: FileTarget<'_>,
     cancellation: &CancellationToken,
 ) -> Result<Vec<ModUpdate>> {
-    let mut updates = Vec::new();
-    for record in &instance.managed_mods {
-        let (provider, project) = match (&record.modrinth_project_id, record.project_id) {
-            (Some(project), _) => ("modrinth", project.clone()),
-            (None, Some(project)) if record.source == ModSource::CurseForge => {
-                ("curseforge", project.to_string())
+    // Keep manifest order while allowing independent projects to resolve together.
+    let lookups = instance
+        .managed_mods
+        .iter()
+        .filter(|record| !instance.overrides.pinned_mods.contains(&record.id))
+        .map(|record| async move {
+            check_cancelled(cancellation)?;
+            let (provider, project) = match (&record.modrinth_project_id, record.project_id) {
+                (Some(project), _) => ("modrinth", project.clone()),
+                (None, Some(project)) if record.source == ModSource::CurseForge => {
+                    ("curseforge", project.to_string())
+                }
+                _ => return Ok(None),
+            };
+            let Some(current) = file_key(record) else {
+                return Ok(None);
+            };
+            // A site that is not available right now simply has no updates to offer.
+            let Ok(source) = sources.get(provider) else {
+                return Ok(None);
+            };
+            let Some(newest) = sources
+                .best_file(&source, &project, target, cancellation)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let newer = match provider {
+                "curseforge" => newest.file_id.parse::<u64>().ok() > current.parse::<u64>().ok(),
+                // Modrinth version ids are not ordered, so a different best file is the update.
+                _ => newest.file_id != current,
+            };
+            if newer && !other_build(record, &newest) {
+                return Ok(Some(ModUpdate {
+                    mod_id: record.id,
+                    old_file: current,
+                    project_name: record
+                        .project_name
+                        .clone()
+                        .unwrap_or_else(|| record.display_name.clone()),
+                    file: newest,
+                }));
             }
-            _ => continue,
-        };
-        let Some(current) = file_key(record) else {
-            continue;
-        };
-        // A site that is not available right now simply has no updates to offer.
-        let Ok(source) = sources.get(provider) else {
-            continue;
-        };
-        let Some(newest) = sources
-            .best_file(&source, &project, target, cancellation)
-            .await?
-        else {
-            continue;
-        };
-        let newer = match provider {
-            "curseforge" => newest.file_id.parse::<u64>().ok() > current.parse::<u64>().ok(),
-            // Modrinth version ids are not ordered, so a different best file is the update.
-            _ => newest.file_id != current,
-        };
-        if newer && !other_build(record, &newest) {
-            updates.push(ModUpdate {
-                mod_id: record.id,
-                old_file: current,
-                project_name: record
-                    .project_name
-                    .clone()
-                    .unwrap_or_else(|| record.display_name.clone()),
-                file: newest,
-            });
-        }
-    }
-    Ok(updates)
+            Ok::<_, DomainError>(None)
+        })
+        .collect::<Vec<_>>();
+    let updates = stream::iter(lookups)
+        .buffered(PARALLEL_PACK_LOOKUPS)
+        .try_collect::<Vec<_>>()
+        .await?;
+    Ok(updates.into_iter().flatten().collect())
 }
 
 /// The installed release built for another loader, such as the Quilt build of the Fabric JAR a
@@ -422,31 +646,8 @@ fn other_build(record: &InstalledMod, file: &ContentFile) -> bool {
         && same_release(&record.filename, shown, file)
 }
 
-/// Swaps the JAR on disk and the record together, keeping a disabled mod disabled.
-async fn replace_file(
-    mods: &Path,
-    prepared: &Path,
-    record: &mut InstalledMod,
-    file: &ContentFile,
-) -> Result<()> {
-    let old_path = file_path(mods, &record.filename, record.enabled)?;
-    let new_path = file_path(mods, &file.filename, record.enabled)?;
-    let mut incoming = new_path.clone().into_os_string();
-    incoming.push(".updating");
-    tokio::fs::copy(prepared.join(&file.filename), &incoming)
-        .await
-        .map_err(io_error)?;
-    match tokio::fs::remove_file(&old_path).await {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            let _ = tokio::fs::remove_file(&incoming).await;
-            return Err(io_error(error));
-        }
-    }
-    tokio::fs::rename(&incoming, &new_path)
-        .await
-        .map_err(io_error)?;
+/// Prepare the record in memory. All JARs and the manifest are committed together.
+fn update_record(record: &mut InstalledMod, file: &ContentFile) -> Result<()> {
     if file.provider == "modrinth" {
         record.modrinth_version_id = Some(file.file_id.clone());
     } else {
@@ -459,7 +660,24 @@ async fn replace_file(
     Ok(())
 }
 
-/// New versions may need different dependencies; point the records at the current ones.
+fn register_additions(instance: &mut InstanceManifest, additions: &[PlannedMod]) -> Result<()> {
+    let new_records = additions
+        .iter()
+        .map(|item| {
+            let mut record = file_record(&item.file, Uuid::new_v4())?;
+            record.project_name = Some(item.project_name.clone());
+            Ok(record)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    instance
+        .changes
+        .added_mods
+        .extend(new_records.iter().map(|item| item.id));
+    instance.managed_mods.extend(new_records);
+    Ok(())
+}
+
+/// Point each updated record at the dependencies of its new version.
 fn relink_dependencies(
     instance: &mut InstanceManifest,
     updates: &[ModUpdate],
@@ -672,6 +890,16 @@ async fn remove_leftovers(mods: &Path) -> Result<()> {
     Ok(())
 }
 
+fn unique_selection(ids: &[Uuid]) -> Result<Vec<Uuid>> {
+    if ids.is_empty() || ids.len() > 4096 || ids.iter().collect::<BTreeSet<_>>().len() != ids.len()
+    {
+        return Err(DomainError::Conflict(
+            "Выберите от 1 до 4096 разных модов.".into(),
+        ));
+    }
+    Ok(ids.to_vec())
+}
+
 fn mod_index(instance: &InstanceManifest, mod_id: Uuid) -> Result<usize> {
     instance
         .managed_mods
@@ -694,7 +922,7 @@ fn mod_names(instance: &InstanceManifest, matches: impl Fn(&InstalledMod) -> boo
 }
 
 /// Fabric only loads `*.jar`, so a disabled mod keeps its file under an extra suffix.
-fn file_path(mods: &Path, filename: &str, enabled: bool) -> Result<PathBuf> {
+pub(super) fn file_path(mods: &Path, filename: &str, enabled: bool) -> Result<PathBuf> {
     validate_mod_filename(filename)?;
     let name = if enabled {
         filename.to_owned()

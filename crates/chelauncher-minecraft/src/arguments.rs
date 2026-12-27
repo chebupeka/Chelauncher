@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use chelauncher_domain::{DomainError, Result};
 use regex::Regex;
@@ -63,7 +63,13 @@ fn resolve_argument_list(
 }
 
 fn substitute(value: &str, variables: &BTreeMap<String, String>) -> Result<String> {
-    let placeholder = Regex::new(r"\$\{([A-Za-z0-9_]+)\}")
+    static PLACEHOLDER: LazyLock<std::result::Result<Regex, regex::Error>> =
+        LazyLock::new(|| Regex::new(r"\$\{([A-Za-z0-9_]+)\}"));
+    if !value.contains("${") {
+        return Ok(value.to_owned());
+    }
+    let placeholder = PLACEHOLDER
+        .as_ref()
         .map_err(|error| DomainError::Internal(error.to_string()))?;
     let mut missing = None;
     let replaced = placeholder.replace_all(value, |captures: &regex::Captures<'_>| {

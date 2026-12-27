@@ -6,6 +6,7 @@
   "refmap": "chelauncher_menu.refmap.json",
   "client": [
     "AbstractButtonMixin",
+    "ExtraButtonMixin",
     "TitleScreenMixin"
   ],
   "injectors": {

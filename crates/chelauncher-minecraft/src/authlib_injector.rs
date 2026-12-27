@@ -1,16 +1,11 @@
 //! authlib-injector: the Java agent that sends the game's skin lookups to a server of our choice.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use chelauncher_core::{DownloadManager, DownloadRequest, ExpectedHash, HashAlgorithm};
 use chelauncher_domain::{DomainError, Result};
 use chelauncher_platform::{SendError, SharedClient, send_with_retry};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -23,8 +18,7 @@ pub struct AuthlibInjector {
     directory: PathBuf,
     downloads: Arc<dyn DownloadManager>,
     client: SharedClient,
-    /// The site is asked once per launcher run; later launches reuse the answer.
-    resolved: Arc<tokio::sync::Mutex<Option<PathBuf>>>,
+    resolved: Arc<tokio::sync::Mutex<Option<Artifact>>>,
 }
 
 impl std::fmt::Debug for AuthlibInjector {
@@ -36,14 +30,14 @@ impl std::fmt::Debug for AuthlibInjector {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct Artifact {
     version: String,
     download_url: Url,
     checksums: Checksums,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 struct Checksums {
     sha256: String,
 }
@@ -93,44 +87,62 @@ impl AuthlibInjector {
         })
     }
 
-    /// The agent JAR: the newest release, or the one downloaded earlier when the site is unreachable.
+    /// An installed, verified skin agent can be used immediately. Check for an
+    /// update once per launcher session without making game startup wait for it.
     pub async fn jar(&self, cancellation: CancellationToken) -> Result<PathBuf> {
         let mut resolved = self.resolved.lock().await;
-        if let Some(path) = resolved.as_ref()
-            && tokio::fs::try_exists(path).await.unwrap_or(false)
+        if let Some(artifact) = resolved.as_ref()
+            && let Some(path) = self.verified(artifact).await
         {
-            return Ok(path.clone());
+            return Ok(path);
         }
-        let path = match self.download_latest(&cancellation).await {
-            Ok(path) => path,
-            Err(error) => self.downloaded().await.ok_or(error)?,
-        };
-        *resolved = Some(path.clone());
+        if let Some((artifact, path)) = self.downloaded().await {
+            *resolved = Some(artifact);
+            let agent = self.clone();
+            tokio::spawn(async move {
+                if let Ok((updated, _)) = agent.download_latest(&cancellation).await {
+                    *agent.resolved.lock().await = Some(updated);
+                }
+            });
+            return Ok(path);
+        }
+        let (artifact, path) = self.download_latest(&cancellation).await?;
+        *resolved = Some(artifact);
         Ok(path)
     }
 
-    async fn download_latest(&self, cancellation: &CancellationToken) -> Result<PathBuf> {
+    async fn download_latest(
+        &self,
+        cancellation: &CancellationToken,
+    ) -> Result<(Artifact, PathBuf)> {
         let artifact = self.latest(cancellation).await?;
         let target = self.directory.join(artifact.filename()?);
-        if !tokio::fs::try_exists(&target).await.unwrap_or(false) {
-            self.downloads
-                .download(
-                    &DownloadRequest {
-                        url: artifact.download_url,
-                        destination: target.clone(),
-                        expected_size: None,
-                        expected_hash: Some(ExpectedHash {
-                            algorithm: HashAlgorithm::Sha256,
-                            value: artifact.checksums.sha256.to_ascii_lowercase(),
-                        }),
-                        headers: BTreeMap::new(),
-                        sensitive_header_names: Vec::new(),
-                    },
-                    cancellation.clone(),
-                )
-                .await?;
+        self.downloads
+            .download(
+                &DownloadRequest {
+                    url: artifact.download_url.clone(),
+                    destination: target.clone(),
+                    expected_size: None,
+                    expected_hash: Some(ExpectedHash {
+                        algorithm: HashAlgorithm::Sha256,
+                        value: artifact.checksums.sha256.to_ascii_lowercase(),
+                    }),
+                    headers: BTreeMap::new(),
+                    sensitive_header_names: Vec::new(),
+                },
+                cancellation.clone(),
+            )
+            .await?;
+        if let Ok(json) = serde_json::to_vec(&artifact) {
+            let partial = self
+                .directory
+                .join(format!("{}.part", uuid::Uuid::new_v4()));
+            if tokio::fs::write(&partial, json).await.is_ok() {
+                let _ = tokio::fs::rename(&partial, self.directory.join("verified.json")).await;
+            }
+            let _ = tokio::fs::remove_file(partial).await;
         }
-        Ok(target)
+        Ok((artifact, target))
     }
 
     async fn latest(&self, cancellation: &CancellationToken) -> Result<Artifact> {
@@ -162,37 +174,44 @@ impl AuthlibInjector {
         })
     }
 
-    /// The most recently downloaded JAR; only verified downloads ever get a `.jar` name.
-    async fn downloaded(&self) -> Option<PathBuf> {
-        let mut entries = tokio::fs::read_dir(&self.directory).await.ok()?;
-        let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            if !is_agent_jar(&path) {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .await
-                .and_then(|metadata| metadata.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
-                newest = Some((modified, path));
-            }
-        }
-        newest.map(|(_, path)| path)
+    async fn verified(&self, artifact: &Artifact) -> Option<PathBuf> {
+        let path = self.directory.join(artifact.filename().ok()?);
+        let expected = ExpectedHash {
+            algorithm: HashAlgorithm::Sha256,
+            value: artifact.checksums.sha256.clone(),
+        };
+        chelauncher_platform::hash::verify_file(&path, &expected)
+            .await
+            .ok()?
+            .then_some(path)
     }
-}
 
-fn is_agent_jar(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| {
-            name.starts_with(PREFIX)
-                && Path::new(name)
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
-        })
+    async fn downloaded(&self) -> Option<(Artifact, PathBuf)> {
+        let receipt = self.directory.join("verified.json");
+        if tokio::fs::metadata(&receipt)
+            .await
+            .is_ok_and(|m| m.len() <= 65536)
+            && let Ok(raw) = tokio::fs::read(receipt).await
+            && let Ok(artifact) = serde_json::from_slice::<Artifact>(&raw)
+            && let Some(path) = self.verified(&artifact).await
+        {
+            return Some((artifact, path));
+        }
+        // Existing installations predate the sidecar. Recognize the official
+        // release by its published digest, never just by a matching filename.
+        let known = Artifact {
+            version: "1.2.8".into(),
+            download_url: Url::parse(
+                "https://authlib-injector.yushi.moe/artifact/56/authlib-injector-1.2.8.jar",
+            )
+            .ok()?,
+            checksums: Checksums {
+                sha256: "9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10".into(),
+            },
+        };
+        let path = self.verified(&known).await?;
+        Some((known, path))
+    }
 }
 
 #[cfg(test)]
@@ -231,10 +250,29 @@ mod tests {
         assert!(artifact("1.2.8", official, "abc").filename().is_err());
     }
 
-    #[test]
-    fn recognizes_downloaded_agents_only() {
-        assert!(is_agent_jar(Path::new("authlib-injector-1.2.8.jar")));
-        assert!(!is_agent_jar(Path::new("authlib-injector-1.2.8.jar.part")));
-        assert!(!is_agent_jar(Path::new("other.jar")));
+    #[tokio::test]
+    async fn cached_agent_must_still_match_its_receipt() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent = AuthlibInjector::new(
+            temp.path().to_owned(),
+            Arc::new(chelauncher_platform::HttpDownloadManager::new().unwrap()),
+        )
+        .unwrap();
+        let expected = artifact(
+            "latest",
+            "https://authlib-injector.yushi.moe/file",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        );
+        let jar = temp.path().join(expected.filename().unwrap());
+        std::fs::write(&jar, b"abc").unwrap();
+        assert!(agent.downloaded().await.is_none());
+        std::fs::write(
+            temp.path().join("verified.json"),
+            serde_json::to_vec(&expected).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(agent.downloaded().await.unwrap().1, jar);
+        std::fs::write(jar, b"bad").unwrap();
+        assert!(agent.downloaded().await.is_none());
     }
 }

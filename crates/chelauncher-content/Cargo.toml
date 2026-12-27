@@ -7,10 +7,14 @@ publish.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+base64 = "0.22.1"
 chelauncher-core = { path = "../chelauncher-core" }
 chelauncher-domain = { path = "../chelauncher-domain" }
 chelauncher-platform = { path = "../chelauncher-platform" }
 chrono.workspace = true
+hex.workspace = true
+sha2.workspace = true
+sha1.workspace = true
 futures-util.workspace = true
 pulldown-cmark.workspace = true
 tempfile.workspace = true

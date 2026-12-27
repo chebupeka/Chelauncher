@@ -1,0 +1,144 @@
+.lab-specs {
+  display: grid;
+  grid-template-columns: 1.55fr 1.4fr 1fr 1fr;
+  gap: 5px;
+}
+.lab-specs > div {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: #0f1118;
+  padding: 11px 13px;
+  border-top: 2px solid var(--accent-lo);
+  min-width: 0;
+}
+.lab-specs small {
+  font-size: 12px;
+}
+.lab-specs strong {
+  line-height: 1.25;
+  font-size: 14px;
+}
+.lab-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 6px;
+}
+.lab-preview > div {
+  padding: 12px 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  background: #10131b;
+}
+.lab-preview span {
+  font-size: 13px;
+}
+.lab-preview strong {
+  color: var(--accent);
+}
+.lab-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.lab-table td,
+.lab-table th {
+  border-bottom: 1px solid #ffffff0f;
+  padding: 7px 8px;
+}
+.lab-table th {
+  color: var(--muted);
+  font-weight: 550;
+  font-size: 12px;
+}
+.lab-table td:not(:first-child),
+.lab-table th:not(:first-child) {
+  text-align: right;
+}
+.lab-table .changed {
+  color: var(--accent);
+}
+.lab-table .better {
+  color: #b4ed8a;
+}
+.lab-table .worse {
+  color: #ffb5a2;
+}
+.lab-chart {
+  background: repeating-linear-gradient(to top, #262933 0 1px, #101219 1px 32px);
+  height: 140px;
+  display: flex;
+  gap: 5px;
+  padding: 0 12px;
+  align-items: flex-end;
+  justify-content: space-evenly;
+}
+.lab-chart button {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  background: none;
+  border: 0;
+  padding: 0;
+  max-width: 110px;
+  color: inherit;
+}
+.lab-chart button i {
+  width: 100%;
+  background: #697788;
+  border-top: 3px solid #b5c5d6;
+}
+.lab-chart button:is(:hover, [data-chosen="true"]) i {
+  background: var(--accent-mid);
+  border-color: var(--accent-hi);
+}
+.lab-series {
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.lab-pickers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.lab-pickers label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.lab-dialog .panel-subtle {
+  font-size: 12px;
+  flex: 1;
+}
+@media (max-width: 950px) {
+  .lab-specs {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.lab-reading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.lab-reading strong {
+  font-size: 21px;
+  color: var(--accent);
+}
+.lab-reading small {
+  font-size: 12px;
+}
+.lab-pickers select {
+  width: 100%;
+}
