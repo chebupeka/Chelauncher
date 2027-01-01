@@ -61,6 +61,9 @@ fn build_view(
     proxy: EventLoopProxy<Message>,
 ) -> wry::Result<WebView> {
     let html = include_str!("window.html").replace("__ORBIT__", &STANDARD.encode(ORBIT));
+    // WebView2 reports NavigateToString as a data URL during NavigationStarting
+    // and as about:blank after it commits. Only accept this exact embedded page.
+    let document = STANDARD.encode(html.as_bytes());
     WebViewBuilder::new_with_web_context(context)
         .with_background_color((3, 3, 3, 255))
         .with_html(html)
@@ -69,7 +72,11 @@ fn build_view(
         .with_browser_accelerator_keys(false)
         .with_default_context_menus(false)
         .with_drag_drop_handler(|_| true)
-        .with_navigation_handler(|url| url == "about:blank")
+        .with_navigation_handler(move |url| {
+            url == "about:blank"
+                || url.strip_prefix("data:text/html;charset=utf-8;base64,")
+                    == Some(document.as_str())
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_ipc_handler(move |request| {
             let _ = proxy.send_event(match request.body().as_str() {

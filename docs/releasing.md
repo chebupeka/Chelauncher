@@ -10,6 +10,13 @@ Run `Chelauncher-Downloader.exe --self-check` to test the embedded page and its 
 
 The workflow publishes to the source repository by default. To distribute downloads from a separate repository, set the source repository variable `CHELAUNCHER_RELEASE_REPOSITORY` to the destination in `owner/repo` format. Set the `CHELAUNCHER_RELEASE_TOKEN` secret to a credential with Contents write access to that destination. Update the README download links to point to the destination release.
 
+After publication, run the downloader's opt-in network test. It checks the public release tag, verifies the transfer and saves a temporary data file. It never runs the downloaded installer.
+
+```powershell
+$env:CHELAUNCHER_EXPECTED_RELEASE = 'v' + (Get-Content 'apps/desktop/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+cargo test -p chelauncher-bootstrapper --locked --release verify_public_download_without_installing -- --ignored --nocapture
+```
+
 Use the same commands as CI to build locally on Windows. The installer lands in Cargo's target directory under `release/bundle/nsis`.
 
 ```powershell

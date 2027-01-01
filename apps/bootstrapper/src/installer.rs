@@ -224,6 +224,42 @@ pub async fn download(report: impl Fn(Progress)) -> Result<VerifiedInstaller, In
 mod tests {
     use super::*;
 
+    // This opt-in release check never starts a process. Both the temporary
+    // download and the saved copy disappear when the test returns.
+    #[tokio::test]
+    #[ignore = "requires a published release and network access to GitHub"]
+    async fn verify_public_download_without_installing() {
+        use std::{cell::RefCell, io::Read};
+
+        let last = RefCell::new(None);
+        let file = download(|progress| {
+            if let Progress::Download {
+                version,
+                done,
+                total,
+            } = progress
+            {
+                last.replace(Some((version, done, total)));
+            }
+        })
+        .await
+        .unwrap();
+        let (version, done, total) = last.into_inner().unwrap();
+        assert_eq!(done, total);
+        if let Ok(expected) = std::env::var("CHELAUNCHER_EXPECTED_RELEASE") {
+            assert_eq!(version, expected);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("installer payload.bin");
+        file.save(&output).unwrap();
+        let mut saved = File::open(output).unwrap();
+        assert_eq!(saved.metadata().unwrap().len(), total);
+        let mut signature = [0; 2];
+        saved.read_exact(&mut signature).unwrap();
+        assert_eq!(signature, *b"MZ");
+        println!("Verified {version}, {done} bytes, no installation");
+    }
+
     #[test]
     fn requires_a_valid_digest_and_uses_the_versioned_setup_url() {
         let mut release = Release {

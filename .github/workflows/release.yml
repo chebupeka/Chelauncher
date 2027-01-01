@@ -73,6 +73,20 @@ jobs:
           Copy-Item -LiteralPath $setup -Destination artifacts/release/Chelauncher-Setup.exe
           Copy-Item -LiteralPath (Join-Path $target 'release/chelauncher-bootstrapper.exe') -Destination artifacts/release/Chelauncher-Downloader.exe
 
+      - name: Check embedded downloader interface when WebView2 is present
+        shell: pwsh
+        run: |
+          $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $installed = @("HKLM:\SOFTWARE\WOW6432Node\$client","HKCU:\Software\$client") |
+            ForEach-Object { Get-ItemPropertyValue -Path $_ -Name pv -ErrorAction SilentlyContinue } |
+            Where-Object { $_ -and $_ -ne '0.0.0.0' }
+          if ($installed) {
+            $app = Start-Process -FilePath 'artifacts/release/Chelauncher-Downloader.exe' -ArgumentList '--self-check' -WindowStyle Hidden -PassThru
+            if (!$app.WaitForExit(90000) -or $app.ExitCode -ne 0) { throw 'Downloader WebView2 self-check failed' }
+          } else {
+            Write-Host "Runner has no WebView2. Native fallback is available."
+          }
+
       - name: Prepare signed in-app update when a release key is configured
         shell: pwsh
         env:
