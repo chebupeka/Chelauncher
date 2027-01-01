@@ -23,6 +23,7 @@ enum Message {
     Ready,
     Checked,
     Retry,
+    Releases,
     Close,
     Minimize,
     Drag,
@@ -83,6 +84,7 @@ fn build_view(
                 "ready" => Message::Ready,
                 "checked" => Message::Checked,
                 "retry" => Message::Retry,
+                "releases" => Message::Releases,
                 "close" => Message::Close,
                 "minimize" => Message::Minimize,
                 "drag" => Message::Drag,
@@ -131,6 +133,27 @@ fn check_page(view: &WebView) {
         },
     );
     let _ = view.evaluate_script("window.selfCheck()");
+}
+
+// Keep the embedded view offline. The page can request this one fixed
+// destination after a failed transfer, never pass a URL or command.
+fn open_releases(view: &WebView) {
+    let url = installer::releases_url();
+    let opened = std::env::var_os("SystemRoot").is_some_and(|root| {
+        std::process::Command::new(std::path::PathBuf::from(root).join("explorer.exe"))
+            .arg(&url)
+            .spawn()
+            .map(drop)
+            .is_ok()
+    });
+    if !opened {
+        render(
+            view,
+            &Progress::Error {
+                message: format!("Откройте в браузере {url}"),
+            },
+        );
+    }
 }
 
 pub fn run(check: bool) -> Result<(), Box<dyn Error>> {
@@ -202,6 +225,7 @@ pub fn run(check: bool) -> Result<(), Box<dyn Error>> {
                 worker = Some(install(proxy.clone(), file));
             }
             Message::Installed => *flow = ControlFlow::Exit,
+            Message::Releases if phase == Phase::Failed => open_releases(&view),
             Message::Failed(error) => {
                 phase = Phase::Failed;
                 render(

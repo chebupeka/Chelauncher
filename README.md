@@ -22,7 +22,7 @@
 1. Запустите [Chelauncher-Downloader.exe](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Downloader.exe). Он скачает установщик, сверит размер и SHA-256 и откроет его. Поддерживаются Windows 10 и 11 (x64).
 2. Откройте **Chelauncher** через меню «Пуск». Выберите ник и версию Minecraft. Лаунчер загрузит Java и игровые файлы при первом запуске.
 
-При обрыве связи нажмите **Повторить** в [окне загрузчика](docs/images/downloader.png). Можно сразу открыть [Chelauncher-Setup.exe](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Setup.exe). Достаточно одного из этих файлов.
+При обрыве связи нажмите **Повторить** в [окне загрузчика](docs/images/downloader.png). Если GitHub временно ограничил запросы, нажмите **Открыть GitHub** и выберите [Chelauncher-Setup.exe](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Setup.exe) на странице релиза. Достаточно одного из этих файлов.
 
 В релизной сборке доступен каталог Modrinth. Для поиска через CurseForge и генерации модпаков через OpenRouter нужны локальные ключи при сборке.
 

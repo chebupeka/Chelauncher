@@ -37,7 +37,10 @@
       transition: none; animation: search 1.65s ease-in-out infinite }
     [data-step="checking"] #fill::before, [data-step="checking"] #fill svg { display: none }
     [data-step="error"] main { padding-bottom: 27px }
-    #error { margin: 8px 0 16px; max-width: 410px; line-height: 1.45; color: #d5d2cd; text-wrap: pretty }
+    #error { margin: 8px 0 16px; max-width: 410px; line-height: 1.45; color: #d5d2cd; text-wrap: pretty; user-select: text; overflow-wrap: anywhere }
+    .actions { display: flex; gap: 12px }
+    #releases { padding: 9px 13px; font-size: 13px; color: #dedbe7 }
+    #releases svg { margin-left: 5px }
     #retry { display: flex; align-items: center; gap: 9px; padding: 9px 16px; background: #f8f4eb; color: #0a0909; font-weight: 650 }
     #retry:hover { background: #ffe6ae }
     #retry:focus-visible { outline-color: black }
@@ -85,11 +88,18 @@
     </div>
     <footer><span id="version"></span><span id="bytes"></span></footer>
     <p id="error" role="alert" hidden></p>
-    <button id="retry" hidden>
-      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-        <path d="M3 9a7 7 0 1 1 1 5M3 3v6h6"/>
-      </svg>Повторить
-    </button>
+    <div class="actions">
+      <button id="retry" hidden>
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M3 9a7 7 0 1 1 1 5M3 3v6h6"/>
+        </svg>Повторить
+      </button>
+      <button id="releases" hidden>Открыть GitHub
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+          <path d="M1 9L9 1M2 1H9V8"/>
+        </svg>
+      </button>
+    </div>
   </main>
   <script>
     const get = id => document.getElementById(id);
@@ -103,14 +113,14 @@
     document.querySelector("header").onmousedown = e => {
       if (e.button === 0 && !e.target.closest("button")) send("drag");
     };
-    for (const id of ["retry", "minimize", "close"]) get(id).onclick = () => send(id);
+    for (const id of ["retry", "releases", "minimize", "close"]) get(id).onclick = () => send(id);
     document.onkeydown = e => { if (e.key === "Escape") send("close") };
     window.render = ({step, done, total, version, message}) => {
       const failed = step === "error";
       document.body.dataset.step = step;
       if (get("status").textContent !== titles[step]) get("status").textContent = titles[step];
       get("track").hidden = document.querySelector("footer").hidden = failed;
-      get("error").hidden = get("retry").hidden = !failed;
+      get("error").hidden = get("retry").hidden = get("releases").hidden = !failed;
       get("error").textContent = message || "";
       if (failed) get("retry").focus();
       const downloading = step === "download";
