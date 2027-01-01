@@ -384,6 +384,18 @@ async function main() {
     await page.locator(".hud .play-button:enabled").waitFor();
     assert.match(await page.locator(".app-frame").evaluate(el=>el.style.getPropertyValue("--world")), /vanilla-/);
     await snap("legacy-860");
+    // Even if the saved game preference is on, Legacy keeps its own launch
+    // progress and must not inject the Prism theme into the client.
+    await page.evaluate(flightBackend);
+    await page.locator(".hud .play-button:enabled").click();
+    await page.waitForFunction(()=>window.launcherTest.starts.length===1);
+    assert.equal(await page.evaluate(()=>window.launcherTest.starts[0].args.prism),false);
+    assert.equal(await page.locator(".app-frame[data-flight],.prism-sky").count(),0);
+    await page.locator('.hud .play-busy [role="progressbar"][aria-valuenow="64"]').waitFor();
+    await page.locator(".hud .play-busy").click();
+    await page.getByRole("button",{name:"Отменить запуск"}).click();
+    await page.locator(".hud .play-button:enabled:not(.play-busy)").waitFor();
+    assert.equal(await page.evaluate(()=>window.launcherTest.cancelCount),1);
     await page.keyboard.press("4");
     await legacy.focus();
     await page.keyboard.press("ArrowLeft");

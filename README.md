@@ -10,6 +10,8 @@
 
 В **Настройки → Оформление лаунчера** выберите один из двух вариантов. Лаунчер запоминает выбор между запусками.
 
+[Попробовать оба оформления без установки](https://github.com/chebupeka/Chelauncher/releases/download/v0.4.0/Chelauncher-Preview.zip) · Распакуйте архив и откройте `Preview.html`. В нём запуск игры имитируется. В `Review.html` можно сравнить переходы по кадрам.
+
 | [Призма](docs/prism.md) | [Legacy](docs/images/legacy.png) |
 | --- | --- |
 | ![Чёрная дыра и кнопка «Играть»](docs/images/prism.png) | ![Лес, боковая панель и библиотека сборок](docs/images/legacy.png) |

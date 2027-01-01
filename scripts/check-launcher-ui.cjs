@@ -391,10 +391,12 @@ async function main() {
 
     await page.getByRole("navigation").getByRole("button", { name: "Настройки", exact: true }).click();
     await page.locator(".memory-value").getByText("ГБ из 16").waitFor();
-    assert.match(await page.locator(".settings-card").first().locator(".memory-value").innerText(), /^10\s*ГБ из 16$/);
+    const settingsGroup = name => page.locator(".settings-card")
+      .filter({ has: page.getByRole("heading", { name, exact: true }) });
+    assert.match(await settingsGroup("Память для игры").locator(".memory-value").innerText(), /^10\s*ГБ из 16$/);
     await page.getByLabel("Ширина").fill("1280");
     await page.getByLabel("Высота").fill("720");
-    await page.locator(".settings-card").nth(1).getByRole("button", { name: "Сохранить" }).click();
+    await settingsGroup("Окно игры").getByRole("button", { name: "Сохранить" }).click();
     await page.getByText("Настройки запуска сохранены", { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.launcherTest.launchOptions), { memoryAuto: true, memoryMib: 4096, gameWindow: { width: 1280, height: 720, fullscreen: false }, extraJvmArgs: [] });
     await page.screenshot({ path: path.join(output, "settings.png") });
