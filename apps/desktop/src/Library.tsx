@@ -4,6 +4,10 @@ import { Icon } from "./Icon";
 import { BlockIcon } from "./Pickers";
 import { type MenuEntry, useContextMenu } from "./ContextMenu";
 import type { Season } from "./SeasonalScene";
+import { timePlayed } from "./personalization";
+import { BodyArt } from "./prism/BodyArt";
+import { useAppearance } from "./prism/appearance";
+import type { useCards } from "./Personalize";
 import heroImage from "./assets/scenes/hero.png";
 import vanillaImage from "./assets/scenes/vanilla.png";
 import netherImage from "./assets/scenes/nether.png";
@@ -48,6 +52,7 @@ export function Library({
   downloadedIds,
   filters,
   covers,
+  cards,
   openImport,
   openCreate,
   openMods,
@@ -64,6 +69,7 @@ export function Library({
   selected?: Instance;
   downloadedIds: Set<string>;
   filters: ReturnType<typeof useLibraryFilters>;
+  cards: ReturnType<typeof useCards>;
   covers: Record<string, string | null>;
   openImport: () => void;
   openCreate: (starter?: Starter) => void;
@@ -76,6 +82,7 @@ export function Library({
   instanceMenu: (i: Instance) => MenuEntry[];
 }) {
   const { instanceQuery, setInstanceQuery, view, setView } = filters;
+  const { prism } = useAppearance();
   const openMenu = useContextMenu();
   const filteredInstances = shownInstances.filter((x) =>
     x.displayName.toLocaleLowerCase("ru-RU").includes(instanceQuery.toLocaleLowerCase("ru-RU")),
@@ -94,7 +101,7 @@ export function Library({
             </h2>
           </div>
           <div className="toolbar-actions">
-            <label className="library-search" data-glass>
+            <label className="library-search">
               <Icon name="search" size={18} />
               <input
                 value={instanceQuery}
@@ -103,7 +110,7 @@ export function Library({
                 aria-label="Поиск по сборкам"
               />
             </label>
-            <div className="view-toggle" data-glass aria-label="Вид списка">
+            <div className="view-toggle" aria-label="Вид списка">
               <button
                 className={view === "grid" ? "active" : ""}
                 aria-label="Плитки"
@@ -128,11 +135,11 @@ export function Library({
               onClick={() => openImport()}
             >
               <Icon name="download" size={17} />
-              Импорт
+              <span>Импорт</span>
             </button>
-            <button className="primary-button" disabled={!online} onClick={() => openCreate()}>
+            <button className="primary-button" aria-label="Создать сборку" disabled={!online} onClick={() => openCreate()}>
               <Icon name="plus" size={18} />
-              Создать сборку
+              <span>Создать<span className="create-subject"> сборку</span></span>
             </button>
           </div>
         </div>
@@ -142,7 +149,11 @@ export function Library({
                 <CollectionCard
                   key={instance.id}
                   name={instance.displayName}
+                  pinned={cards.pins.includes(instance.id)}
+                  onPin={() => cards.pin(instance.id)}
+                  played={timePlayed(cards.played[instance.id])}
                   image={covers[instance.id] || sceneFor(instance.id)}
+                  orbit={prism && !covers[instance.id] ? instance.id : undefined}
                   chips={<InstanceChips instance={instance} downloaded={downloadedIds.has(instance.id)} />}
                   selected={selected?.id === instance.id}
                   onSelect={() => setSelectedId(instance.id)}
@@ -169,6 +180,7 @@ export function Library({
                   key={card.name}
                   name={card.name}
                   image={card.image}
+                  orbit={prism ? card.directory : undefined}
                   chips={
                     <LoaderChips
                       loader={card.loader}
@@ -254,9 +266,13 @@ function InstanceChips({ instance, downloaded = true }: { instance: Instance; do
 function CollectionCard({
   name,
   image,
+  orbit,
   chips,
   selected = false,
   starter = false,
+  pinned,
+  onPin,
+  played,
   action,
   disabled,
   onSelect,
@@ -266,9 +282,13 @@ function CollectionCard({
 }: {
   name: string;
   image: string;
+  orbit?: string;
   chips: ReactNode;
   selected?: boolean;
   starter?: boolean;
+  pinned?: boolean;
+  onPin?: () => void;
+  played?: string;
   action: string;
   disabled?: boolean;
   onSelect?: () => void;
@@ -285,7 +305,18 @@ function CollectionCard({
       className={`instance-card ${selected ? "selected" : ""} ${starter ? "starter-card" : ""}`}
       onContextMenu={onMenu}
     >
-      <img className="card-art" src={image} alt="" loading="lazy" />
+      {orbit ? <BodyArt seed={orbit} /> : <img className="card-art" src={image} alt="" loading="lazy" />}
+      {onPin && (
+        <button
+          className="card-pin"
+          aria-label={(pinned ? "Открепить " : "Закрепить ") + name}
+          title={pinned ? "Открепить" : "Закрепить"}
+          onClick={onPin}
+          aria-pressed={pinned}
+        >
+          <Icon name="pin" size={17} fill={pinned} />
+        </button>
+      )}
       {!starter && onMenu && (
         <button
           className="card-menu icon-button"
@@ -315,6 +346,12 @@ function CollectionCard({
             )}
           </h3>
           {chips}
+          {played && (
+            <small className="card-played" title={"Последняя игра · " + played}>
+              <Icon name="clock" size={12} />
+              {played}
+            </small>
+          )}
         </div>
         <button className="card-launch" disabled={disabled} onClick={act}>
           <Icon name={starter ? "plus" : "play"} size={16} fill={!starter} />

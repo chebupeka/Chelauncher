@@ -1,9 +1,12 @@
+import { DownloadCenter } from "./DownloadCenter";
 import { useState, useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { inTauri, type Profile } from "./api";
 import { PlayerHead } from "./PlayerHead";
 import { currentSeason, readAtmospherePreference } from "./SeasonalScene";
 import { Icon, type IconName } from "./Icon";
+import { useTray } from "./useTray";
+import { PrismMark, Spark, ThemePicker, useAppearance } from "./prism/appearance";
 export type Page = "play" | "catalog" | "generator" | "settings" | "account";
 // The rail is an inventory column: digits 1–4 pick a page, like hotbar slots in the game.
 // `network` pages have nothing to show offline and stay closed until the internet returns.
@@ -43,6 +46,10 @@ export function NavigationRail({
   online,
   goTo,
   openAccount,
+  openFriends,
+  libraryOpen,
+  toggleLibrary,
+  invited,
   activeProfile,
 }: {
   page: Page;
@@ -50,8 +57,15 @@ export function NavigationRail({
   online: boolean;
   goTo: (page: Page) => void;
   openAccount: () => void;
+  openFriends: () => void;
+  libraryOpen: boolean;
+  toggleLibrary: () => void;
+  invited: boolean;
   activeProfile?: Profile;
 }) {
+  const [picked, setPicked] = useState(false);
+  const { prism } = useAppearance();
+  const menu = useTray();
   const navigation = generatorEnabled ? allPages : basicPages;
   useEffect(() => {
     function pickSlot(event: KeyboardEvent) {
@@ -73,13 +87,84 @@ export function NavigationRail({
         document.querySelector("dialog[open], [aria-modal='true']")
       )
         return;
+      menu.close();
       goTo(navigation[index].page);
     }
     window.addEventListener("keydown", pickSlot);
     return () => window.removeEventListener("keydown", pickSlot);
   }, [online, goTo, navigation]);
+  if (prism) {
+    const home = page === "play" && !libraryOpen;
+    return (
+      <aside className="rail">
+        <div ref={menu.ref} className="prism-navigation">
+          <button type="button" className="prism-menu" aria-label="Меню лаунчера" title="Меню лаунчера"
+            aria-expanded={menu.open} aria-controls="launcher-pages" onClick={menu.toggle}>
+            {menu.open ? <Icon name="close" /> : (
+              <svg width="23" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.8" aria-hidden="true"><path d="M2 5h20M2 12h15M2 19h20" /></svg>
+            )}
+          </button>
+          <button className="prism-brand" title="Главная" aria-label="Chelauncher · Главная"
+            onClick={() => { menu.close(); goTo("play"); }}>
+            <PrismMark />Chelauncher
+          </button>
+          {!home && (
+            <button type="button" className="prism-home" onClick={() => goTo("play")}>
+              <Icon name="arrow" size={17} /> На главную
+            </button>
+          )}
+          <nav id="launcher-pages" className="nav-list" aria-label="Основная навигация" hidden={!menu.open}
+            onClick={(event) => {
+              if ((event.target as HTMLElement).closest("button")) menu.close();
+            }}>
+            {navigation.map((item, index) => (
+              <NavButton key={item.page} icon={item.icon} hotkey={index + 1}
+                active={page === item.page && !libraryOpen} disabled={!online && !!item.network}
+                offline={!online && !!item.network} onClick={() => goTo(item.page)}>
+                {item.label}
+              </NavButton>
+            ))}
+            <button type="button" className="nav-item" onClick={toggleLibrary}>
+              <Icon name="layers" /><span className="rail-label">Мои сборки</span>
+            </button>
+            <DownloadCenter />
+          </nav>
+        </div>
+        <button className="rail-profile" title={activeProfile?.nickname ?? "Войти"} onClick={openAccount}
+          aria-current={page === "account" ? "page" : undefined}
+          aria-label={activeProfile ? "Личный кабинет " + activeProfile.nickname : "Войти"}>
+          {activeProfile?.skinId ? <PlayerHead profile={activeProfile} size={38} /> : <Spark />}
+          <span className="rail-label">{activeProfile?.nickname ?? "Войти"}</span>
+          <Icon name="chevron" size={14} />
+        </button>
+        {page === "play" && (
+          <div className="prism-actions">
+            {home && <ThemePicker />}
+            <button className="nav-item library-toggle" aria-pressed={libraryOpen} aria-label="Мои сборки"
+              title={libraryOpen ? "Скрыть сборки" : "Мои сборки"} onClick={toggleLibrary}>
+              <Icon name={libraryOpen ? "close" : "grid"} size={19} />
+            </button>
+            <button className="nav-item friends-toggle" data-invited={invited || undefined}
+              aria-label="Друзья" title="Друзья" onClick={openFriends}><Icon name="friends" /></button>
+          </div>
+        )}
+        {page !== "play" && (
+          <button className="nav-item friends-toggle" data-invited={invited || undefined}
+            aria-label="Друзья" title="Друзья" onClick={openFriends}><Icon name="friends" /></button>
+        )}
+      </aside>
+    );
+  }
   return (
-    <aside className="rail">
+    <aside
+      className="rail"
+      data-picked={picked || undefined}
+      onClickCapture={(e) => {
+        if (e.detail !== 0) setPicked(true);
+      }}
+      onPointerLeave={() => setPicked(false)}
+    >
       <nav className="nav-list" aria-label="Основная навигация">
         {navigation.map((item, index) => (
           <NavButton
@@ -96,13 +181,24 @@ export function NavigationRail({
         ))}
       </nav>
       <button
+        className="nav-item friends-toggle"
+        data-invited={invited || undefined}
+        aria-label="Друзья"
+        onClick={openFriends}
+      >
+        <Icon name="friends" />
+        <span className="rail-label">Друзья</span>
+      </button>
+      <DownloadCenter />
+      <button
         className={`rail-profile ${page === "account" ? "active" : ""}`}
+        title={activeProfile?.nickname}
         aria-label={activeProfile ? `Личный кабинет ${activeProfile.nickname}` : "Войти"}
         aria-current={page === "account" ? "page" : undefined}
         onClick={openAccount}
       >
         <PlayerHead profile={activeProfile} size={40} />
-        <span className="tip">{activeProfile?.nickname ?? "Войти"}</span>
+        <span className="rail-label">{activeProfile?.nickname ?? "Войти"}</span>
       </button>
     </aside>
   );
@@ -137,8 +233,8 @@ function NavButton({
       <span className="slot-key" aria-hidden="true">
         {hotkey}
       </span>
-      <Icon name={icon} size={21} />
-      <span className="tip">{children}</span>
+      <Icon name={icon} size={24} fill={active} />
+      <span className="rail-label">{children}</span>
     </button>
   );
 }

@@ -30,6 +30,14 @@ jobs:
           toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
           components: clippy,rustfmt
 
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Check CJAVA policy and Java instrumentation
+        run: python -B mods/cjava/build.py --test-only
+
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 

@@ -25,6 +25,7 @@ async function sample() {
 }
 
 function backend({ mods, previews }) {
+  localStorage.setItem("chelauncher.prism.v1", '{"prism":false}');
   const pack = { id: "test", displayName: "Test", minecraftVersion: "1.21.1", loader: { loaderType: "FABRIC", version: "0.20.1" },
     state: "READY", updatedAt: "2025-01-21T00:00:00Z", managedMods: mods };
   const blank = { ...pack, id: "blank", displayName: "Вторая сборка", managedMods: [] };

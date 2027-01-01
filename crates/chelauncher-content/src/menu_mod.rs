@@ -54,11 +54,12 @@ fn build_for(minecraft_version: &str, loader: LoaderType) -> Option<&'static Bui
 
 /// Puts the menu mod built for this game into its mods and takes out copies built for
 /// another one. A copy the player switched off stays off, even across a mod update.
+/// Returns whether this launch will actually use the menu mod.
 pub async fn ensure_menu_mod(
     game_directory: &Path,
     minecraft_version: &str,
     loader: LoaderType,
-) -> Result<()> {
+) -> Result<bool> {
     let mods = game_directory.join("mods");
     let wanted = build_for(minecraft_version, loader);
     tokio::task::spawn_blocking(move || place(&mods, wanted))
@@ -67,7 +68,7 @@ pub async fn ensure_menu_mod(
         .map_err(io_error)
 }
 
-fn place(mods: &Path, wanted: Option<&Build>) -> io::Result<()> {
+fn place(mods: &Path, wanted: Option<&Build>) -> io::Result<bool> {
     let copies = own_copies(mods)?;
     let mut keep = None;
     if let Some(build) = wanted {
@@ -96,7 +97,7 @@ fn place(mods: &Path, wanted: Option<&Build>) -> io::Result<()> {
             fs::remove_file(mods.join(name))?;
         }
     }
-    Ok(())
+    Ok(keep.is_some_and(|name| !name.ends_with(DISABLED_SUFFIX)))
 }
 
 fn matches_bundle(file: &Path, build: &Build) -> io::Result<bool> {
@@ -191,9 +192,11 @@ mod tests {
         };
         let fabric = "chelauncher-menu-fabric-1.20.1-0.2.0.jar";
 
-        ensure_menu_mod(temp.path(), "1.20.1", LoaderType::Fabric)
-            .await
-            .unwrap();
+        assert!(
+            ensure_menu_mod(temp.path(), "1.20.1", LoaderType::Fabric)
+                .await
+                .unwrap()
+        );
         assert_eq!(names(), [fabric]);
 
         // An older build goes, the player's own mods stay.
@@ -209,9 +212,11 @@ mod tests {
         assert_eq!(names(), [fabric, "sodium-fabric-0.5.11.jar"]);
 
         std::fs::rename(mods.join(fabric), mods.join(format!("{fabric}.disabled"))).unwrap();
-        ensure_menu_mod(temp.path(), "1.20.1", LoaderType::Fabric)
-            .await
-            .unwrap();
+        assert!(
+            !ensure_menu_mod(temp.path(), "1.20.1", LoaderType::Fabric)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             names(),
             [
@@ -253,6 +258,51 @@ mod tests {
         assert_eq!(fs::read(&custom).unwrap(), b"extra");
     }
 
+    // Three backgrounds share the same orbital data layout and shader.
+    fn assert_prism_assets(jar: &mut zip::ZipArchive<fs::File>, assets: &str) {
+        for theme in ["a", "b", "c"] {
+            let mut header = [0; 24];
+            let mut orbit = jar
+                .by_name(&format!("{assets}/models/disk-{theme}.bin"))
+                .unwrap();
+            orbit.read_exact(&mut header).unwrap();
+            assert_eq!(&header[..4], b"CLO1");
+            let value = |i| u64::from(u32::from_le_bytes(header[i..i + 4].try_into().unwrap()));
+            let bytes = value(8) * 40 + value(12) * 2 + value(16) * (4 + 12 * value(20));
+            assert_eq!(orbit.size(), 24 + bytes);
+        }
+        assert!(
+            jar.by_name(&format!("{assets}/materials/emission.glsl"))
+                .unwrap()
+                .size()
+                > 0
+        );
+        for (name, width, height) in [
+            ("scenes/prism", 1920u32, 1080u32),
+            ("scenes/prism_a", 1920, 1080),
+            ("scenes/prism_b", 1920, 1080),
+            ("motion/prism_shore", 768, 512),
+            ("motion/prism_shore_a", 768, 512),
+            ("motion/prism_shore_b", 768, 512),
+            ("motion/prism_crown", 1672, 941),
+            ("motion/prism_crown_a", 1672, 941),
+            ("motion/prism_crown_b", 1672, 941),
+            ("motion/prism_moon", 416, 260),
+            ("motion/prism_moon_a", 416, 260),
+            ("motion/prism_moon_b", 416, 260),
+            ("motion/radiance", 1774, 887),
+        ] {
+            let mut header = [0; 24];
+            jar.by_name(&format!("{assets}/textures/gui/{name}.png"))
+                .unwrap()
+                .read_exact(&mut header)
+                .unwrap();
+            assert_eq!(&header[..8], b"\x89PNG\r\n\x1a\n");
+            assert_eq!(&header[16..20], &width.to_be_bytes(), "width of {name}");
+            assert_eq!(&header[20..24], &height.to_be_bytes(), "height of {name}");
+        }
+    }
+
     #[test]
     fn bundled_menu_matches_both_jars_and_has_every_scene() {
         let temp = tempfile::tempdir().unwrap();
@@ -273,8 +323,30 @@ mod tests {
                 .unwrap();
             let config: serde_json::Value = serde_json::from_str(&data).unwrap();
             let scenes = config["scenes"].as_object().unwrap();
-            assert_eq!(scenes.len(), 9);
-            for name in scenes.keys() {
+            assert_prism_assets(&mut jar, assets);
+            let classic = [
+                "gears",
+                "reactor",
+                "arcanum",
+                "orbit",
+                "twilight",
+                "skyisland",
+                "dungeon",
+                "wasteland",
+                "farm",
+            ];
+            assert_eq!(scenes.len(), classic.len() + 1);
+            // The moving ink belongs to the disk. Standalone sprites can
+            // otherwise pass in front of the shadow in the title screen.
+            assert!(scenes["prism"].as_array().unwrap().is_empty());
+            for obsolete in ["prism_sand", "prism_base"] {
+                assert!(
+                    jar.by_name(&format!("{assets}/textures/gui/motion/{obsolete}.png"))
+                        .is_err()
+                );
+            }
+            for name in classic {
+                assert!(scenes.contains_key(name), "missing scene {name}");
                 let mut magic = [0; 4];
                 jar.by_name(&format!("{assets}/models/{name}.mesh"))
                     .unwrap()

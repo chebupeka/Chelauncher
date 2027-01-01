@@ -1,6 +1,10 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use async_trait::async_trait;
@@ -15,6 +19,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod boot;
+pub use boot::{ClientBoot, ClientPhase};
+
 const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
 const RETAINED_LOGS: u8 = 4;
 const TRUNCATION_MARKER: &[u8] = b"\n[Chelauncher: log size limit reached]\n";
@@ -22,11 +29,25 @@ const TRUNCATION_MARKER: &[u8] = b"\n[Chelauncher: log size limit reached]\n";
 #[derive(Debug, Clone)]
 pub struct TokioProcessRunner {
     logs_root: PathBuf,
+    process_id: Arc<AtomicU32>,
+    boot: Arc<ClientBoot>,
 }
 
 impl TokioProcessRunner {
     pub fn new(logs_root: PathBuf) -> Self {
-        Self { logs_root }
+        Self {
+            logs_root,
+            process_id: Arc::default(),
+            boot: Arc::default(),
+        }
+    }
+
+    pub fn process_id(&self) -> Arc<AtomicU32> {
+        self.process_id.clone()
+    }
+
+    pub fn client_boot(&self) -> Arc<ClientBoot> {
+        self.boot.clone()
     }
 
     async fn prepare_logs(&self, plan: &LaunchPlan) -> Result<(PathBuf, PathBuf)> {
@@ -44,6 +65,13 @@ impl TokioProcessRunner {
         rotate(&stdout).await?;
         rotate(&stderr).await?;
         Ok((stdout, stderr))
+    }
+}
+
+struct RunningGame<'a>(&'a AtomicU32);
+impl Drop for RunningGame<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::Release);
     }
 }
 
@@ -78,6 +106,10 @@ impl ProcessRunner for TokioProcessRunner {
         let mut child = command
             .spawn()
             .map_err(|error| DomainError::Io(format!("failed to start Java: {error}")))?;
+        self.boot.reset();
+        self.process_id
+            .store(child.id().unwrap_or(0), Ordering::Release);
+        let _running = RunningGame(&self.process_id);
         let stdout = child
             .stdout
             .take()
@@ -86,8 +118,18 @@ impl ProcessRunner for TokioProcessRunner {
             .stderr
             .take()
             .ok_or_else(|| DomainError::Internal("Minecraft stderr pipe is missing".into()))?;
-        let stdout_task = tokio::spawn(capture_output(stdout, stdout_path.clone(), MAX_LOG_BYTES));
-        let stderr_task = tokio::spawn(capture_output(stderr, stderr_path.clone(), MAX_LOG_BYTES));
+        let stdout_task = tokio::spawn(capture_output(
+            stdout,
+            stdout_path.clone(),
+            MAX_LOG_BYTES,
+            self.boot.clone(),
+        ));
+        let stderr_task = tokio::spawn(capture_output(
+            stderr,
+            stderr_path.clone(),
+            MAX_LOG_BYTES,
+            self.boot.clone(),
+        ));
 
         let outcome = tokio::select! {
             () = cancellation.cancelled() => {
@@ -152,7 +194,12 @@ async fn join_capture(task: tokio::task::JoinHandle<Result<()>>) -> Result<()> {
         .map_err(|error| DomainError::Internal(format!("log capture task failed: {error}")))?
 }
 
-async fn capture_output<R>(mut source: R, destination: PathBuf, limit: u64) -> Result<()>
+async fn capture_output<R>(
+    mut source: R,
+    destination: PathBuf,
+    limit: u64,
+    boot: Arc<ClientBoot>,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
 {
@@ -163,11 +210,13 @@ where
     let mut written = 0_u64;
     let mut truncated = false;
     let mut buffer = vec![0_u8; 16 * 1024];
+    let mut observer = boot::Observer::default();
     loop {
         let read = source.read(&mut buffer).await.map_err(io_error)?;
         if read == 0 {
             break;
         }
+        observer.observe(&boot, &buffer[..read]);
         if written < data_limit {
             let writable = usize::try_from((data_limit - written).min(read as u64))
                 .map_err(|error| DomainError::Internal(error.to_string()))?;
@@ -258,7 +307,7 @@ mod tests {
         let write = tokio::spawn(async move {
             writer.write_all(&[b'x'; 100]).await.unwrap();
         });
-        capture_output(reader, destination.clone(), 64)
+        capture_output(reader, destination.clone(), 64, Arc::default())
             .await
             .unwrap();
         write.await.unwrap();

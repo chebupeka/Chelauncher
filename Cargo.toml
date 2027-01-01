@@ -8,12 +8,13 @@ members = [
     "crates/chelauncher-content",
     "crates/chelauncher-storage",
     "crates/chelauncher-together",
+    "crates/chelauncher-webview",
     "apps/bootstrapper",
     "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.91"
 publish = false

@@ -36,9 +36,8 @@
   width: 50px;
 }
 .skin-stage-preview {
-  background:
-    radial-gradient(ellipse at center, #32465c88, transparent 70%),
-    repeating-linear-gradient(45deg, #161b2570 0 7px, #171e2870 7px 14px);
+  background: var(--skin-stage);
+  box-shadow: var(--recess);
 }
 .skin-inspector .skin-viewer,
 .outfit-grid .skin-viewer {

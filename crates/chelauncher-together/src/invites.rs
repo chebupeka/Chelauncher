@@ -225,6 +225,19 @@ impl Roster {
         }
         false
     }
+    pub fn revoke_unused(&self, name: &str, key: &Secret) -> bool {
+        let mut slots = self.slots();
+        let lower = name.to_ascii_lowercase();
+        if slots
+            .get(&lower)
+            .is_some_and(|s| s.member.name == name && s.until.is_some() && s.matches(key))
+            && let Some(s) = slots.remove(&lower)
+        {
+            s.member.cancel.cancel();
+            return true;
+        }
+        false
+    }
     pub fn participants(&self) -> Vec<Participant> {
         self.slots()
             .values()

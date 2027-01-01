@@ -9,6 +9,7 @@ pub mod process;
 pub mod proxy;
 pub mod safe_path;
 pub mod system;
+pub mod transfers;
 
 pub use archive::SafeZipExtractor;
 pub use download::HttpDownloadManager;

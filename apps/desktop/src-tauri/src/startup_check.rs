@@ -22,7 +22,16 @@ pub fn setup(app: &mut tauri::App, root: &Path) -> Result<(), Box<dyn std::error
     WebviewWindowBuilder::from_config(app, config)?
         .data_directory(root.join("webview"))
         .visible(false)
-        .initialization_script("Object.defineProperty(window,'__CHELAUNCHER_CHECK__',{value:true})")
+        // A release signer must be able to distinguish the public target from
+        // a developer build even when the file has been renamed.
+        .initialization_script(concat!(
+            "/*Chelauncher.Build.v1.",
+            env!("CHELAUNCHER_CHANNEL"),
+            "@",
+            env!("CARGO_PKG_VERSION"),
+            "*/",
+            "Object.defineProperty(window,'__CHELAUNCHER_CHECK__',{value:true})"
+        ))
         .build()?;
     let handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {

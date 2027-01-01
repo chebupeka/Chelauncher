@@ -3,11 +3,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { Icon } from "../Icon";
 import { PlayerHead } from "../PlayerHead";
 import { ErrorNote } from "../Panel";
+import { ConnectionHelp } from "./RoomMods";
 import { useSharing } from "./Sharing";
 import type { Profile } from "../api";
 
 export type RoomMode = "offline" | "microsoft";
 type Link = { direct: boolean; rttMs: number };
+function quality(link?: Link | null) {
+  if (!link || link.rttMs === 0) return;
+  return link.rttMs < 80 ? "good" : link.rttMs < 160 ? "fair" : "poor";
+}
 function route(link: Link) {
   return (link.direct ? "Напрямую" : "Ретранслятор") + " · " + link.rttMs + " мс";
 }
@@ -27,6 +32,7 @@ export type Status = {
   sharingError: string | null;
   link: Link | null;
   participants: Participant[];
+  visits?: { nickname: string; at: number }[];
   address: string;
   phase: string;
   log: string[];
@@ -260,7 +266,10 @@ function Invitations({ status, busy, action }: Common & { status: Status }) {
             const left = person.expiresIn ?? 0;
             return (
               <div key={person.nickname} className="panel-item">
-                <i className={person.connected ? "room-dot connected" : "room-dot"} />
+                <i
+                  data-quality={person.connected ? quality(person.link) : undefined}
+                  className={person.connected ? "room-dot connected" : "room-dot"}
+                />
                 <div>
                   <strong>{person.nickname}</strong>
                   <small className="room-link-stats" title={person.link ? "Задержка между лаунчерами" : undefined}>
@@ -317,7 +326,7 @@ export function RoomLive({
       ? route(status.link)
       : "Интернет"
     : guest || status.lan
-      ? "Локальная сеть"
+      ? "Локальная сеть" + (status.link?.rttMs ? " · " + status.link.rttMs + " мс" : "")
       : null;
   const identity = guest ? "Гость" : status.internet || status.lan ? "Хозяин" : "Без гостей";
   const address = (
@@ -340,7 +349,10 @@ export function RoomLive({
   return (
     <>
       <div className="room-player" role="status">
-        <i className={"room-dot" + (status.ready ? " connected" : "")} />
+        <i
+          data-quality={status.ready ? quality(status.link) : undefined}
+          className={"room-dot" + (status.ready ? " connected" : "")}
+        />
         <div>
           <strong>{status.ready && offline ? (guest ? "Вы в комнате" : "Комната готова") : status.phase}</strong>
           <small className="room-link-stats" title={status.link ? "Задержка между лаунчерами" : undefined}>
@@ -412,6 +424,7 @@ export function LastResult({ status }: { status: Status }) {
   return status.error ? (
     <div className="panel-list">
       <ErrorNote message={status.error} />
+      {status.role === "guest" && <ConnectionHelp message={status.error} internet={!!status.internet} />}
       {status.log.length > 0 && (
         <details className="fold">
           <summary>Показать журнал</summary>

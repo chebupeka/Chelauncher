@@ -1,5 +1,5 @@
 // Leaves tumble along world-space XYZ paths, with a perspective camera and
-// curved, lit surfaces. The final pass refracts them beneath the glass panels.
+// curved, lit surfaces. Draw once behind the opaque interface.
 const leafVertex = `
 attribute vec2 a_position;
 uniform vec2 u_viewport;
@@ -80,56 +80,6 @@ void main() {
   gl_FragColor = color;
 }`;
 
-const glassVertex = `
-attribute vec2 a_position;
-varying vec2 v_uv;
-void main() { gl_Position=vec4(a_position,0.0,1.0); v_uv=a_position*0.5+0.5; }`;
-
-const glassFragment = `
-precision mediump float;
-uniform sampler2D u_scene;
-uniform vec2 u_viewport;
-uniform vec4 u_panel;
-uniform float u_radius;
-uniform float u_glass;
-varying vec2 v_uv;
-void main() {
-  if (u_glass < 0.5) {
-    gl_FragColor=texture2D(u_scene,v_uv);
-    return;
-  }
-  vec2 uv=v_uv;
-  float blur=0.0;
-  if (u_glass > 0.5) {
-    vec2 pixel=vec2(uv.x,1.0-uv.y)*u_viewport;
-    vec2 halfSize=u_panel.zw*0.5;
-    vec2 local=pixel-u_panel.xy-halfSize;
-    vec2 corner=abs(local)-(halfSize-vec2(u_radius));
-    float distanceToEdge=length(max(corner,0.0))+min(max(corner.x,corner.y),0.0)-u_radius;
-    if (distanceToEdge > 0.0) discard;
-    float edge=exp(distanceToEdge/18.0);
-    vec2 lens=local/max(halfSize,vec2(1.0));
-    // The curved rim displaces the image more than the flat center.
-    vec2 displacement=lens*(2.5+edge*10.0);
-    displacement+=vec2(sin(pixel.y*0.026),cos(pixel.x*0.023))*1.8;
-    uv+=vec2(displacement.x,-displacement.y)/u_viewport;
-    blur=1.8+edge*1.7;
-  }
-  vec2 texel=vec2(blur)/u_viewport;
-  vec4 color=texture2D(u_scene,uv)*0.28;
-  color+=texture2D(u_scene,uv+vec2(texel.x,0.0))*0.12;
-  color+=texture2D(u_scene,uv-vec2(texel.x,0.0))*0.12;
-  color+=texture2D(u_scene,uv+vec2(0.0,texel.y))*0.12;
-  color+=texture2D(u_scene,uv-vec2(0.0,texel.y))*0.12;
-  color+=texture2D(u_scene,uv+texel)*0.06;
-  color+=texture2D(u_scene,uv-texel)*0.06;
-  color+=texture2D(u_scene,uv+vec2(texel.x,-texel.y))*0.06;
-  color+=texture2D(u_scene,uv+vec2(-texel.x,texel.y))*0.06;
-  gl_FragColor=color;
-}`;
-
-type GlassPanel = { rect: DOMRect; radius: number; clip: { left: number; top: number; right: number; bottom: number } };
-
 // Spring petals tumble along the same path as autumn leaves, only smaller and slower; snow drifts.
 export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, season: "autumn" | "winter" | "spring"): () => void {
   const gl = canvas.getContext("webgl", { alpha: true, antialias: false, premultipliedAlpha: true, powerPreference: "low-power" });
@@ -141,12 +91,9 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
   let frame = 0;
   let disposed = false;
   let ready = season === "winter";
-  let width = 1, height = 1, scale = 1;
-  // The canvas keeps its size from an earlier run, but this run's scene texture starts empty.
-  let sceneWidth = 0, sceneHeight = 0;
+  let width = 1, height = 1;
   let elapsed = 0, last = 0, painted = 0;
   let geometryDirty = true;
-  let panels: GlassPanel[] = [];
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const image = new Image();
 
@@ -177,8 +124,8 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
     gl!.bindBuffer(gl!.ARRAY_BUFFER, result); gl!.bufferData(gl!.ARRAY_BUFFER, new Float32Array(vertices), gl!.STATIC_DRAW);
     return result;
   }
-  let leaf: WebGLProgram, glass: WebGLProgram;
-  try { leaf = program(leafVertex, leafFragment); glass = program(glassVertex, glassFragment); }
+  let leaf: WebGLProgram;
+  try { leaf = program(leafVertex, leafFragment); }
   catch (error) {
     console.warn("Seasonal atmosphere could not start", error);
     shaders.forEach(s => gl.deleteShader(s)); programs.forEach(p => gl.deleteProgram(p));
@@ -186,18 +133,14 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
   }
   const uniform = (p: WebGLProgram, name: string) => gl.getUniformLocation(p, name);
   const lu = Object.fromEntries(["u_viewport", "u_center", "u_size", "u_rotation", "u_tile", "u_atlas", "u_opacity", "u_snow", "u_time", "u_phase"].map(n => [n, uniform(leaf, n)]));
-  const gu = Object.fromEntries(["u_viewport", "u_scene", "u_panel", "u_radius", "u_glass"].map(n => [n, uniform(glass, n)]));
   const mesh: number[] = [];
   for (let y=0; y<8; y++) for (let x=0; x<8; x++) {
     const a=x/8-.5, b=y/8-.5, c=(x+1)/8-.5, d=(y+1)/8-.5;
     mesh.push(a,b,c,b,a,d,a,d,c,b,c,d);
   }
   const leafMesh = buffer(mesh);
-  const screen = buffer([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]);
   const atlas = texture();
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,255,255]));
-  const scene = texture();
-  const framebuffer = gl.createFramebuffer()!;
   const particles = Array.from({ length: season === "autumn" ? 28 : season === "spring" ? 24 : 38 }, (_, i) => ({
     x: ((i*37+11)%101)/101, phase: ((i*19+7)%97)/97, depth: .58+(i%5)*.105,
     speed: season === "autumn" ? 31+(i%7)*4.7 : season === "spring" ? 21+(i%7)*3.6 : 19+(i%7)*3.4,
@@ -212,26 +155,11 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
     const bounds = canvas.getBoundingClientRect();
     width=bounds.width; height=bounds.height;
     // Bound GPU work on high-DPI displays; the layer is decorative.
-    scale=Math.min(window.devicePixelRatio || 1, 1, 1600/Math.max(width,1));
+    const scale=Math.min(window.devicePixelRatio || 1, 1, 1600/Math.max(width,1));
     const w=Math.max(1,Math.round(width*scale)), h=Math.max(1,Math.round(height*scale));
-    if (sceneWidth!==w || sceneHeight!==h) {
-      canvas.width=w; canvas.height=h; sceneWidth=w; sceneHeight=h;
-      gl!.bindTexture(gl!.TEXTURE_2D, scene); gl!.texImage2D(gl!.TEXTURE_2D,0,gl!.RGBA,w,h,0,gl!.RGBA,gl!.UNSIGNED_BYTE,null);
-      gl!.bindFramebuffer(gl!.FRAMEBUFFER,framebuffer);
-      gl!.framebufferTexture2D(gl!.FRAMEBUFFER,gl!.COLOR_ATTACHMENT0,gl!.TEXTURE_2D,scene,0);
-      if (gl!.checkFramebufferStatus(gl!.FRAMEBUFFER)!==gl!.FRAMEBUFFER_COMPLETE) throw new Error("Atmosphere framebuffer is unavailable");
-      gl!.bindFramebuffer(gl!.FRAMEBUFFER,null);
-    }
-    panels=Array.from(document.querySelectorAll<HTMLElement>("[data-glass]")).flatMap(element => {
-      const rect=element.getBoundingClientRect();
-      if (rect.width<1 || rect.height<1) return [];
-      const scroller=element.closest(".modal-backdrop") ? null : element.closest(".page-scroll")?.getBoundingClientRect();
-      const clip={left:Math.max(0,rect.left-bounds.left,scroller ? scroller.left-bounds.left : 0),top:Math.max(0,rect.top-bounds.top,scroller ? scroller.top-bounds.top : 0),right:Math.min(width,rect.right-bounds.left,scroller ? scroller.right-bounds.left : width),bottom:Math.min(height,rect.bottom-bounds.top,scroller ? scroller.bottom-bounds.top : height)};
-      if (clip.right<=clip.left || clip.bottom<=clip.top) return [];
-      return [{rect:new DOMRect(rect.left-bounds.left,rect.top-bounds.top,rect.width,rect.height),radius:parseFloat(getComputedStyle(element).borderTopLeftRadius)||0,clip}];
-    });
-    geometryDirty=false;
-    canvas.dataset.glassPanels=String(panels.length);
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    geometryDirty = false;
   }
   function attribute(p: WebGLProgram, b: WebGLBuffer) {
     gl!.bindBuffer(gl!.ARRAY_BUFFER,b);
@@ -245,10 +173,10 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
     last=timestamp;
     if (timestamp-painted<1000/(season === "winter" ? 30 : 60)-1 && !geometryDirty) { frame=requestAnimationFrame(tick); return; }
     painted=timestamp;
-    if (geometryDirty || timestamp%1000<40) measure();
+    if (geometryDirty) measure();
     if (ready && width>0 && height>0) {
-      gl!.viewport(0,0,canvas.width,canvas.height); gl!.disable(gl!.SCISSOR_TEST);
-      gl!.bindFramebuffer(gl!.FRAMEBUFFER,framebuffer); gl!.clearColor(0,0,0,0); gl!.clear(gl!.COLOR_BUFFER_BIT);
+      gl!.viewport(0,0,canvas.width,canvas.height);
+      gl!.clearColor(0,0,0,0); gl!.clear(gl!.COLOR_BUFFER_BIT);
       gl!.enable(gl!.BLEND); gl!.blendFunc(gl!.ONE,gl!.ONE_MINUS_SRC_ALPHA);
       gl!.useProgram(leaf); attribute(leaf,leafMesh); gl!.activeTexture(gl!.TEXTURE0); gl!.bindTexture(gl!.TEXTURE_2D,atlas);
       gl!.uniform1i(lu.u_atlas,0); gl!.uniform2f(lu.u_viewport,width,height); gl!.uniform1f(lu.u_snow,season === "winter" ? 1 : 0); gl!.uniform1f(lu.u_time,elapsed);
@@ -277,16 +205,6 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
         gl!.uniform2f(lu.u_tile,p.tile[0],p.tile[1]); gl!.uniform1f(lu.u_opacity,(season === "winter" ? .4+p.depth*.24 : season === "spring" ? .72 : .66)*edgeFade);
         gl!.drawArrays(gl!.TRIANGLES,0,mesh.length/2);
       }
-      gl!.bindFramebuffer(gl!.FRAMEBUFFER,null); gl!.disable(gl!.BLEND); gl!.clear(gl!.COLOR_BUFFER_BIT);
-      gl!.useProgram(glass); attribute(glass,screen); gl!.bindTexture(gl!.TEXTURE_2D,scene);
-      gl!.uniform1i(gu.u_scene,0); gl!.uniform2f(gu.u_viewport,width,height); gl!.uniform1f(gu.u_glass,0); gl!.drawArrays(gl!.TRIANGLES,0,6);
-      gl!.enable(gl!.SCISSOR_TEST); gl!.uniform1f(gu.u_glass,1);
-      for (const p of panels) {
-        gl!.scissor(Math.floor(p.clip.left*scale),Math.floor((height-p.clip.bottom)*scale),Math.ceil((p.clip.right-p.clip.left)*scale),Math.ceil((p.clip.bottom-p.clip.top)*scale));
-        gl!.uniform4f(gu.u_panel,p.rect.x,p.rect.y,p.rect.width,p.rect.height); gl!.uniform1f(gu.u_radius,p.radius);
-        gl!.drawArrays(gl!.TRIANGLES,0,6);
-      }
-      gl!.disable(gl!.SCISSOR_TEST);
       canvas.dataset.renderer="webgl";
     }
     if (!motion.matches) frame=requestAnimationFrame(tick);
@@ -303,9 +221,8 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
   function visibility() { if (document.hidden) { cancelAnimationFrame(frame); frame=0; last=0; } else invalidate(); }
   function contextLost(event: Event) { event.preventDefault(); cancelAnimationFrame(frame); frame=0; canvas.dataset.renderer="context-lost"; }
   const resize=new ResizeObserver(invalidate); resize.observe(canvas);
-  const mutation=new MutationObserver(invalidate); mutation.observe(canvas.parentElement!,{childList:true,subtree:true,attributes:true,attributeFilter:["class","style"]});
-  document.addEventListener("scroll",invalidate,true); document.addEventListener("visibilitychange",visibility);
-  document.addEventListener("pointerover",invalidate); document.addEventListener("transitionend",invalidate); motion.addEventListener("change",invalidate);
+  document.addEventListener("visibilitychange",visibility);
+  motion.addEventListener("change",invalidate);
   canvas.addEventListener("webglcontextlost",contextLost);
   image.onload=() => {
     if (disposed || gl!.isContextLost()) return;
@@ -324,14 +241,14 @@ export function startAtmosphere(canvas: HTMLCanvasElement, atlasUrl: string, sea
     ready=true; invalidate();
   };
   image.onerror=() => { if (season !== "winter") { ready=false; cancelAnimationFrame(frame); frame=0; canvas.dataset.renderer="asset-unavailable"; } };
-  image.src=atlasUrl;
+  // Winter flakes are procedural and only need the one-pixel placeholder texture.
+  if (season !== "winter") image.src=atlasUrl;
   invalidate();
   return () => {
-    disposed=true; cancelAnimationFrame(frame); resize.disconnect(); mutation.disconnect(); image.onload=null; image.onerror=null;
-    document.removeEventListener("scroll",invalidate,true); document.removeEventListener("visibilitychange",visibility); document.removeEventListener("pointerover",invalidate);
-    document.removeEventListener("transitionend",invalidate);
+    disposed=true; cancelAnimationFrame(frame); resize.disconnect(); image.onload=null; image.onerror=null;
+    document.removeEventListener("visibilitychange",visibility);
     motion.removeEventListener("change",invalidate); canvas.removeEventListener("webglcontextlost",contextLost);
-    buffers.forEach(b=>gl!.deleteBuffer(b)); textures.forEach(t=>gl!.deleteTexture(t)); programs.forEach(p=>gl!.deleteProgram(p)); shaders.forEach(s=>gl!.deleteShader(s)); gl!.deleteFramebuffer(framebuffer);
-    gl!.bindFramebuffer(gl!.FRAMEBUFFER,null); gl!.clearColor(0,0,0,0); gl!.clear(gl!.COLOR_BUFFER_BIT); canvas.dataset.renderer="stopped";
+    buffers.forEach(b=>gl!.deleteBuffer(b)); textures.forEach(t=>gl!.deleteTexture(t)); programs.forEach(p=>gl!.deleteProgram(p)); shaders.forEach(s=>gl!.deleteShader(s));
+    gl!.clearColor(0,0,0,0); gl!.clear(gl!.COLOR_BUFFER_BIT); canvas.dataset.renderer="stopped";
   };
 }

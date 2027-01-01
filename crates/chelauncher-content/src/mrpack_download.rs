@@ -1,10 +1,12 @@
 use super::{Entry, invalid, io_error};
 use chelauncher_domain::{DomainError, Result};
-use chelauncher_platform::SharedClient;
+use chelauncher_platform::{SharedClient, transfers::TransferCenter};
 use sha1::{Digest as _, Sha1};
 use sha2::{Digest, Sha512};
+use std::sync::Arc;
 use std::{path::Path, time::Duration};
 use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 fn allowed(url: &Url, redirect: bool) -> bool {
@@ -25,7 +27,7 @@ pub(super) fn client() -> Result<SharedClient> {
     SharedClient::new(|b| {
         b.user_agent(concat!("Chelauncher/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(12))
-            .timeout(Duration::from_secs(300))
+            .read_timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 if attempt.previous().len() >= 5 || !allowed(attempt.url(), true) {
                     attempt.stop()
@@ -36,7 +38,7 @@ pub(super) fn client() -> Result<SharedClient> {
     })
 }
 
-fn identity(url: &Url) -> Option<(String, String)> {
+pub(super) fn identity(url: &Url) -> Option<(String, String)> {
     if url.host_str() != Some("cdn.modrinth.com") {
         return None;
     }
@@ -55,6 +57,7 @@ fn identity(url: &Url) -> Option<(String, String)> {
 
 pub(super) async fn get(
     client: &SharedClient,
+    center: &Arc<TransferCenter>,
     f: &Entry,
     game: &Path,
 ) -> Result<(String, Option<(String, String)>)> {
@@ -68,7 +71,7 @@ pub(super) async fn get(
         if !allowed(&url, false) {
             continue;
         }
-        match fetch(client, &url, f, &dest).await {
+        match fetch(client, center, &url, f, &dest).await {
             Ok(()) => return Ok((f.path.clone(), identity(&url))),
             Err(error) => reason = error.to_string(),
         }
@@ -79,7 +82,18 @@ pub(super) async fn get(
     })
 }
 
-async fn fetch(client: &SharedClient, url: &Url, f: &Entry, dest: &Path) -> Result<()> {
+async fn fetch(
+    client: &SharedClient,
+    center: &Arc<TransferCenter>,
+    url: &Url,
+    f: &Entry,
+    dest: &Path,
+) -> Result<()> {
+    let cancel = CancellationToken::new();
+    let mut slot = center.enqueue(dest, Some(f.file_size));
+    if !slot.allow(0, &cancel).await {
+        return Err(invalid("Загрузка отменена."));
+    }
     let fail =
         |e: reqwest::Error| DomainError::ExternalServiceUnavailable(e.without_url().to_string());
     let mut response = client
@@ -107,7 +121,13 @@ async fn fetch(client: &SharedClient, url: &Url, f: &Entry, dest: &Path) -> Resu
         }
         sha1.update(&bytes);
         sha512.update(&bytes);
-        file.write_all(&bytes).await.map_err(io_error)?;
+        for piece in bytes.chunks(slot.quantum()) {
+            if !slot.allow(piece.len() as u64, &cancel).await {
+                return Err(invalid("Загрузка отменена."));
+            }
+            file.write_all(piece).await.map_err(io_error)?;
+            slot.received(piece.len() as u64);
+        }
     }
     file.flush().await.map_err(io_error)?;
     if length != f.file_size
@@ -116,6 +136,7 @@ async fn fetch(client: &SharedClient, url: &Url, f: &Entry, dest: &Path) -> Resu
     {
         return Err(invalid("Файл не прошёл проверку размера и SHA-1/SHA-512."));
     }
+    slot.complete();
     Ok(())
 }
 #[cfg(test)]

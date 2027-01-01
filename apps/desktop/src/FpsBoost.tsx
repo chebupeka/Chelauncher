@@ -47,7 +47,7 @@ function BoostTile({ id, title, note, checked, radio, disabled, onToggle }: {
     title={note} aria-checked={checked} disabled={disabled} onClick={onToggle}>
     <span className="boost-glyph"><svg width="20" height="16" viewBox="0 0 20 16" aria-hidden="true" fill="currentColor" fillRule="evenodd"><path d={path} /></svg></span>
     <span className="boost-copy"><strong>{title}</strong>{(radio || disabled) && note && <small>{note}</small>}</span>
-    <span className="boost-check" aria-hidden="true">{checked ? "✓" : ""}</span>
+    <span className="boost-check" aria-hidden="true">{checked && <Icon name="check" size={13} />}</span>
   </button>;
 }
 
@@ -118,7 +118,7 @@ export function BoostDialog({ instance, onClose, onConfirm }: { instance: Instan
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [onClose]);
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="create-modal boost-dialog" data-glass role="dialog" aria-modal="true" aria-labelledby="boost-title">
+    <div className="create-modal boost-dialog" role="dialog" aria-modal="true" aria-labelledby="boost-title">
       <div className="modal-head"><div><span className="modal-kicker">{instance.displayName} · {loaderName(instance.loader.loaderType)} {instance.minecraftVersion}</span><h2 id="boost-title">FPS boost</h2></div>
         <button className="icon-button" aria-label="Закрыть" onClick={onClose} autoFocus><Icon name="close" size={20} /></button>
       </div>

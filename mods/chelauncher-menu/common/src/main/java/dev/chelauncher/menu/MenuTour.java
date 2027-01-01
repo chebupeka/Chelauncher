@@ -31,6 +31,7 @@ public final class MenuTour {
     private static final int COUNT = Integer.getInteger("chelauncher.menu.count", Themes.ALL.size());
     private static final String START = System.getProperty("chelauncher.menu.start", Themes.ALL.get(0).id());
     private static boolean inputsChecked;
+    private static boolean loadingCaptured;
     private static int stressStep;
     private static int dissolveFrames;
     private static Theme original;
@@ -44,6 +45,14 @@ public final class MenuTour {
     private static ByteBuffer pixels;
 
     private MenuTour() {}
+
+    public static void loadingFrame(GuiGraphics graphics, float progress) {
+        if (!ENABLED || loadingCaptured || progress < .45f) return;
+        loadingCaptured = true;
+        graphics.flush();
+        Minecraft game = Minecraft.getInstance();
+        Screenshot.grab(game.gameDirectory, "chelauncher-loading.png", game.getMainRenderTarget(), message -> {});
+    }
 
     public static long now() {
         return epoch == 0 ? Util.getMillis() : epoch + frames * 1000L / FPS;

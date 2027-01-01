@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { launcherApi, type ContentKind, type Instance, type ContentProject } from "./api";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { ModResult, type useModLibrary } from "./ModLibrary";
@@ -74,6 +75,7 @@ export function CatalogResults({
                 key={key}
                 item={item}
                 match={match}
+                pending={pending}
                 added={!!match || addedTo(item, target)}
                 blocked={blocked}
                 show={() => setProject(item)}
@@ -88,7 +90,6 @@ export function CatalogResults({
           return (
             <article
               className="catalog-card"
-              data-glass
               key={`${item.provider}:${item.projectId}`}
               onClick={(event) => {
                 if (!(event.target as Element).closest("button, a")) setProject(item);
@@ -110,17 +111,18 @@ export function CatalogResults({
                 </h3>
                 <p>{item.summary}</p>
                 <div className="card-badges">
-                  <span className="badge">↓ {formatDownloads.format(item.downloadCount)}</span>
+                  <span className="badge"><Icon name="download" size={12} />{formatDownloads.format(item.downloadCount)}</span>
                   <span className={`badge provider-${item.provider}`}>{providerLabel(item.provider)}</span>
                 </div>
                 <button
                   type="button"
                   className={`catalog-link mod-add-button ${installed ? "mod-is-installed" : ""}`}
+                  data-installing={pending || undefined}
                   disabled={blocked || pending || installed}
                   aria-label={label + " " + item.name}
                   onClick={() => void install(item, id)}
                 >
-                  <span aria-hidden="true">{installed ? "✓" : "+"}</span>
+                  <Icon name={installed ? "check" : "plus"} size={14} />
                   {label}
                 </button>
                 {item.kind !== "MODPACK" && (

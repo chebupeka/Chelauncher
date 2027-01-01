@@ -20,6 +20,7 @@ pub async fn pack_cover(
     state: State<'_, AppState>,
     instance_id: Uuid,
 ) -> Result<Option<String>, CommandError> {
+    let _library = state.operations.access()?;
     let file = path(&state, instance_id).await?;
     if !file.is_file() {
         return Ok(None);

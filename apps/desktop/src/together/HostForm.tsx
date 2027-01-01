@@ -11,14 +11,36 @@ type Row = { name: string; filename: string; excluded: string | null; included: 
 type Preview = { plan: { files: Row[]; issues: string[] }; lan: string | null; networks: LanChoice[]; stamp: string };
 const slots = [2, 4, 6, 8, 12, 16];
 const ramOptions = [1, 2, 3, 4, 6, 8];
-type Setup = { port: string; players: number; ram: number; omit: string[] };
+const difficulties = [
+  ["peaceful", "Мирная"],
+  ["easy", "Лёгкая"],
+  ["normal", "Нормальная"],
+  ["hard", "Сложная"],
+];
+const modes = [
+  ["survival", "Выживание"],
+  ["creative", "Творческий"],
+  ["adventure", "Приключение"],
+  ["spectator", "Наблюдатель"],
+];
+const distances = [3, 4, 6, 8, 10, 12, 16, 20, 24, 32];
+const initialRules = { difficulty: "easy", gamemode: "survival", distance: 8 };
+function roomRules(value?: typeof initialRules) {
+  return {
+    difficulty: difficulties.some(([key]) => key === value?.difficulty) ? value!.difficulty : initialRules.difficulty,
+    gamemode: modes.some(([key]) => key === value?.gamemode) ? value!.gamemode : initialRules.gamemode,
+    distance: value && distances.includes(value.distance) ? value.distance : initialRules.distance,
+  };
+}
+type Setup = { rules: typeof initialRules; port: string; players: number; ram: number; omit: string[] };
 
 const validPort = (p: string) => /^\d{4,5}$/.test(p) && +p >= 1024 && +p <= 65535;
 function previousSetup(key: string): Setup {
-  const fallback: Setup = { port: "25565", players: 4, ram: 2048, omit: [] };
+  const fallback: Setup = { rules: initialRules, port: "25565", players: 4, ram: 2048, omit: [] };
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as Partial<Setup>;
     return {
+      rules: roomRules(saved.rules),
       port: typeof saved.port === "string" && validPort(saved.port) ? saved.port : fallback.port,
       players: saved.players && slots.includes(saved.players) ? saved.players : fallback.players,
       ram: saved.ram && ramOptions.includes(saved.ram / 1024) ? saved.ram : fallback.ram,
@@ -94,6 +116,7 @@ export function useHostForm(pack: Instance, visible: boolean) {
         internet: mode === "offline" && network === "internet",
         port: Number(port),
         players,
+        rules: values.rules,
         memoryMib: ram,
         acceptEula: accepted,
       },
@@ -101,7 +124,10 @@ export function useHostForm(pack: Instance, visible: boolean) {
     // Save pack preferences only. Sharing, EULA, mode and credentials are per session.
     try {
       const names = new Set(info.plan.files.map((f) => f.filename));
-      localStorage.setItem(key, JSON.stringify({ port, players, ram, omit: omit.filter((name) => names.has(name)) }));
+      localStorage.setItem(
+        key,
+        JSON.stringify({ port, players, ram, rules: values.rules, omit: omit.filter((name) => names.has(name)) }),
+      );
     } catch {
       /* The server has already been requested. */
     }
@@ -142,7 +168,7 @@ export function HostForm({
   folder: React.ReactNode;
 }) {
   const {
-    values: { players, port, ram, omit },
+    values: { players, port, ram, omit, rules },
     info,
     change,
     scanning,
@@ -250,6 +276,47 @@ export function HostForm({
                 {ramOptions.map((n) => (
                   <option key={n} value={n * 1024}>
                     {n} ГБ
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div className="together-controls room-rules">
+            <label>
+              Сложность
+              <select
+                value={rules.difficulty}
+                onChange={(e) => change({ rules: { ...rules, difficulty: e.target.value } })}
+              >
+                {difficulties.map(([key, title]) => (
+                  <option key={key} value={key}>
+                    {title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Режим игры
+              <select
+                value={rules.gamemode}
+                onChange={(e) => change({ rules: { ...rules, gamemode: e.target.value } })}
+              >
+                {modes.map(([key, title]) => (
+                  <option key={key} value={key}>
+                    {title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Дальность
+              <select
+                value={rules.distance}
+                onChange={(e) => change({ rules: { ...rules, distance: +e.target.value } })}
+              >
+                {distances.map((n) => (
+                  <option key={n} value={n}>
+                    {n} {n < 5 ? "чанка" : "чанков"}
                   </option>
                 ))}
               </select>

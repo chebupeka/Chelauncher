@@ -1,39 +1,103 @@
-import type { ReactNode } from "react";
+import { InkIcon } from "./prism/Glyph";
+import { useAppearance } from "./prism/appearance";
 
-export type IconName = "home" | "grid" | "settings" | "play" | "plus" | "download" | "search" | "more" | "chevron" | "cube" | "layers" | "list" | "close" | "minimize" | "maximize" | "check" | "user" | "puzzle" | "monitor" | "palette" | "arrow" | "sparkles" | "folder" | "wrench" | "bolt" | "clock" | "trash" | "copy" | "clipboard" | "scissors" | "select" | "offline" | "globe" | "lan";
+export type IconName =
+  | "home"
+  | "grid"
+  | "settings"
+  | "play"
+  | "plus"
+  | "download"
+  | "search"
+  | "more"
+  | "chevron"
+  | "cube"
+  | "layers"
+  | "list"
+  | "close"
+  | "minimize"
+  | "maximize"
+  | "check"
+  | "user"
+  | "puzzle"
+  | "monitor"
+  | "palette"
+  | "arrow"
+  | "sparkles"
+  | "folder"
+  | "wrench"
+  | "bolt"
+  | "clock"
+  | "trash"
+  | "copy"
+  | "clipboard"
+  | "scissors"
+  | "select"
+  | "offline"
+  | "globe"
+  | "lan"
+  | "pin"
+  | "friends";
 
-const paths: Record<IconName, ReactNode> = {
-  home: <path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>,
-  grid: <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></>,
-  settings: <><path d="M10 2h4l.7 2.5 2 .8 2.3-1.2 2.8 2.8-1.2 2.3.8 2L24 12l-2.6.8-.8 2 1.2 2.3-2.8 2.8-2.3-1.2-2 .8L14 22h-4l-.7-2.5-2-.8-2.3 1.2-2.8-2.8 1.2-2.3-.8-2L0 12l2.6-.8.8-2-1.2-2.3L5 4.1l2.3 1.2 2-.8z" transform="translate(1.5 1.5) scale(.875)"/><circle cx="12" cy="12" r="3"/></>,
-  play: <path d="m7 4 13 8-13 8z"/>, plus: <path d="M12 4v16M4 12h16"/>,
-  download: <path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3"/>,
-  search: <><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></>,
-  more: <><circle cx="5" cy="12" r="1" fill="currentColor"/><circle cx="12" cy="12" r="1" fill="currentColor"/><circle cx="19" cy="12" r="1" fill="currentColor"/></>,
-  chevron: <path d="m6 9 6 6 6-6"/>, cube: <><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></>,
-  layers: <><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></>,
-  list: <path d="M8 5h13M8 12h13M8 19h13M3 5h1M3 12h1M3 19h1"/>,
-  close: <path d="M5 5 19 19M19 5 5 19"/>, minimize: <path d="M4 12h16"/>, maximize: <rect x="4" y="4" width="16" height="16" rx="1"/>,
-  check: <path d="m4 12 5 5L20 6"/>, user: <><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></>,
-  puzzle: <path d="M9 3h3v3a2 2 0 1 0 4 0V3h5v6h-3a2 2 0 1 0 0 4h3v8h-6v-3a2 2 0 1 0-4 0v3H3v-7h3a2 2 0 1 0 0-4H3V3z"/>,
-  monitor: <><rect x="2" y="3" width="20" height="15" rx="2"/><path d="M8 22h8M12 18v4"/></>,
-  palette: <><path d="M12 2a10 10 0 1 0 0 20h2a2 2 0 0 0 1-3.7 2 2 0 0 1 1-3.8h2a4 4 0 0 0 4-4C22 5.8 17.5 2 12 2z"/><circle cx="6.5" cy="11" r="1"/><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/></>,
-  arrow: <path d="M4 12h16m-6-6 6 6-6 6"/>,
-  sparkles: <path d="m12 2 1.8 6.2L20 10l-6.2 1.8L12 18l-1.8-6.2L4 10l6.2-1.8zM19 18l.6 1.4L21 20l-1.4.6L19 22l-.6-1.4L17 20l1.4-.6z"/>,
-  folder: <path d="M3 6a1 1 0 0 1 1-1h5l2 2.5h9a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>,
-  wrench: <path d="M14.5 3.5a5 5 0 0 0-5.6 6.7L3 16.1V21h4.9l5.9-5.9a5 5 0 0 0 6.7-5.6l-3.2 3.2-3.2-.8-.8-3.2z"/>,
-  bolt: <path d="M13 2 4 14h7l-1 8 9-12h-7z"/>,
-  clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
-  trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>,
-  copy: <><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/></>,
-  clipboard: <><path d="M9 4H6a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1h-3"/><rect x="9" y="2" width="6" height="4" rx="1"/></>,
-  scissors: <><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 7.5 20 19M8.5 16.5 20 5"/></>,
-  select: <path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M10 4h4M10 20h4M4 10v4M20 10v4"/>,
-  globe: <><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></>,
-  lan: <><rect x="8" y="2" width="8" height="6" rx="1"/><path d="M12 8v5M5 16v-3h14v3"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/></>,
-  offline: <><path d="M2 8.8a15 15 0 0 1 20 0M5.2 12.3a10.5 10.5 0 0 1 13.6 0M8.6 15.8a5.5 5.5 0 0 1 6.8 0M3 3l18 18"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></>,
+// All edges sit on the same 16 × 16 grid, including the cutouts in outlined icons.
+const paths: Record<IconName, string> = {
+  play: "M3 1h2v1h2v1h2v1h2v1h2v1h2v4h-2v1h-2v1H9v1H7v1H5v1H3z",
+  grid: "M1 1h6v6H1z M3 3h2v2H3z M9 1h6v6H9z M11 3h2v2h-2z M1 9h6v6H1z M3 11h2v2H3z M9 9h6v6H9z M11 11h2v2h-2z",
+  settings: "M6 0h4v2h2V1h2v1h1v2h-1v2h2v4h-2v2h1v2h-1v1h-2v-1h-2v2H6v-2H4v1H2v-1H1v-2h1v-2H0V6h2V4H1V2h1V1h2v1h2z M6 4h4v1h1v1h1v4h-1v1h-1v1H6v-1H5v-1H4V6h1V5h1z M7 7h2v2H7z",
+  sparkles: "M6 0h2v3h1v1h1v1h3v2h-3v1H9v1H8v3H6V9H5V8H4V7H1V5h3V4h1V3h1z M11 10h2v2h2v1h-2v2h-2v-2H9v-1h2z M13 0h2v2h-2z",
+  friends: "M4 1h4v1h1v5H8v1H4V7H3V2h1z M10 2h3v1h1v4h-1v1h-3z M3 9h6v1h2v1h1v4H0v-4h1v-1h2z M11 9h3v1h1v1h1v4h-3v-5h-2z",
+  user: "M5 1h6v1h1v5h-1v1H5V7H4V2h1z M6 3h4v3H6z M4 9h8v1h2v1h1v4H1v-4h1v-1h2z M5 11h6v1h2v1H3v-1h2z",
+  download: "M7 1h2v6h2V6h2v2h-1v1h-1v1h-1v1H9v1H7v-1H6v-1H5V9H4V8H3V6h2v1h2z M1 11h2v2h10v-2h2v4H1z",
+  plus: "M7 2h2v5h5v2H9v5H7V9H2V7h5z",
+  close: "M2 2h2v1h1v1h1v1h1v1h2V5h1V4h1V3h1V2h2v2h-1v1h-1v1h-1v1h-1v2h1v1h1v1h1v1h1v2h-2v-1h-1v-1h-1v-1H9v-1H7v1H6v1H5v1H4v1H2v-2h1v-1h1v-1h1V9h1V7H5V6H4V5H3V4H2z",
+  minimize: "M2 8h12v2H2z",
+  maximize: "M1 2h14v12H1z M3 5h10v7H3z",
+  search: "M4 1h5v1h2v2h1v5h-1v1h1v1h1v1h1v1h1v2h-2v-1h-1v-1h-1v-1h-1v-1H9v1H4v-1H2V9H1V4h1V2h2z M4 3h5v1h1v5H9v1H4V9H3V4h1z",
+  more: "M1 6h3v3H1z M6 6h3v3H6z M11 6h3v3h-3z",
+  list: "M1 2h3v3H1z M6 2h9v2H6z M1 7h3v3H1z M6 7h9v2H6z M1 12h3v3H1z M6 12h9v2H6z",
+  chevron: "M2 5h2v1h1v1h1v1h1v1h2V8h1V7h1V6h1V5h2v2h-1v1h-1v1h-1v1h-1v1H9v1H7v-1H6v-1H5V9H4V8H3V7H2z",
+  arrow: "M8 2h2v1h1v1h1v1h1v1h1v1h1v2h-1v1h-1v1h-1v1h-1v1h-1v1H8v-2h1v-1h1v-1h1V9H1V7h10V6h-1V5H9V4H8z",
+  check: "M13 3h2v2h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v1H7v1H5v-1H4v-1H3v-1H2V9H1V7h2v1h1v1h1v1h2V9h1V8h1V7h1V6h1V5h1V4h1z",
+  pin: "M3 1h10v2h-1v5h1v1h1v2H9v4H7v-4H2V9h1V8h1V3H3z",
+  home: "M7 1h2v1h1v1h1v1h1v1h1v1h1v1h1v2h-2v6H9v-5H7v5H3V9H1V7h1V6h1V5h1V4h1V3h1V2h1z",
+  monitor: "M1 1h14v11H9v1h3v2H4v-2h3v-1H1z M3 3h10v7H3z",
+  cube: "M7 0h2v1h2v1h2v1h2v10h-2v1h-2v1H9v1H7v-1H5v-1H3v-1H1V3h2V2h2V1h2z M7 2h2v1h2v1h1v1H9v1H7V5H4V4h1V3h2z M3 6h2v1h2v6H5v-1H3z M13 6h-2v1H9v6h2v-1h2z",
+  layers: "M7 0h2v1h2v1h2v1h2v2h-2v1h-2v1H9v1H7V7H5V6H3V5H1V3h2V2h2V1h2z M1 7h2v1h2v1h2v1h2V9h2V8h2V7h2v2h-2v1h-2v1H9v1H7v-1H5v-1H3V9H1z M1 11h2v1h2v1h2v1h2v-1h2v-1h2v-1h2v2h-2v1h-2v1H9v1H7v-1H5v-1H3v-1H1z",
+  puzzle: "M6 0h3v1h1v2h4v4h-2v1h-1v2h1v1h2v4H9v-2H8v-1H6v1H5v2H1v-5h2V9h1V7H3V6H1V3h4V1h1z",
+  folder: "M1 2h6v1h1v1h7v10H1z M3 6h10v6H3z",
+  wrench: "M9 1h4v1h-1v1h-1v1h-1v2h2V5h1V4h1V3h1v5h-1v1h-1v1H9v1H8v1H7v1H6v1H5v1H1v-4h1v-1h1V9h1V8h1V7h1V4h1V2h2z M3 12h2v1H3z",
+  bolt: "M8 0h4v2h-1v2h-1v2h4v2h-1v1h-1v1h-1v1h-1v1H9v1H8v1H7v1H6v1H4v-3h1v-3H2V8h1V7h1V6h1V5h1V4h1V2h1z",
+  clock: "M5 1h6v1h2v1h1v2h1v6h-1v2h-1v1h-2v1H5v-1H3v-1H2v-2H1V5h1V3h1V2h2z M5 3h6v1h1v1h1v6h-1v1h-1v1H5v-1H4v-1H3V5h1V4h1z M7 4h2v4h2v2H7z",
+  trash: "M5 1h6v2h4v2H1V3h4z M3 6h10v9H3z M5 7h1v6H5z M10 7h1v6h-1z",
+  copy: "M1 1h10v3H9V3H3v6h1v2H1z M5 5h10v10H5z M7 7h6v6H7z",
+  clipboard: "M5 1h6v2h3v12H2V3h3z M4 5h1v1h6V5h1v8H4z",
+  scissors: "M1 1h5v4h1v1h1v1h1V6h1V5h1V4h1V3h1V2h2v2h-1v1h-1v1h-1v1h-1v2h1v1h1v1h1v1h1v2h-2v-1h-1v-1h-1v-1h-1v-1H9V9H8v1H7v1H6v4H1v-5h4V9h1V7H5V6H1z M2 2h2v2H2z M2 12h2v2H2z",
+  select: "M1 1h5v2H3v3H1z M10 1h5v5h-2V3h-3z M1 10h2v3h3v2H1z M13 10h2v5h-5v-2h3z M5 5h6v6H5z",
+  palette: "M5 1h6v1h2v1h1v2h1v4h-1v1h-4v1H9v1h1v3H5v-1H3v-1H2v-2H1V5h1V3h1V2h2z M3 7h2v2H3z M6 3h2v2H6z M10 4h2v2h-2z M5 11h2v2H5z",
+  lan: "M5 1h6v5H9v2h5v3h1v4H9v-4h3v-1H4v1h3v4H1v-4h1V8h5V6H5z M7 3h2v1H7z",
+  globe: "M5 1h6v1h2v1h1v2h1v6h-1v2h-1v1h-2v1H5v-1H3v-1H2v-2H1V5h1V3h1V2h2z M5 3h1v1H5v3H3V5h1V4h1z M10 3h1v1h1v1h1v2h-2V4h-1z M7 3h2v4H7z M3 9h2v3h1v1H5v-1H4v-1H3z M11 9h2v2h-1v1h-1v1h-1v-1h1z M7 9h2v4H7z",
+  offline: "M1 1h2v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v1h1v2h-2v-1h-1v-1h-1v-1h-1v-1H9v-1H8V9H7V8H6V7H5V6H4V5H3V4H2V3H1z M7 2h5v1h2v1h2v2h-2V5h-2V4H9z M0 4h2v2H0z M2 7h2v2H2z M4 10h2v2H4z M7 12h2v2H7z M11 6h2v2h-2z",
+};
+
+const cutouts: Partial<Record<IconName, string>> = {
+  play: "M5 4v8h2v-1h2v-1h2V9h2V7h-2V6H9V5H7V4z",
+  pin: "M6 3h4v5h1v1H5V8h1z",
 };
 
 export function Icon({ name, size = 20, fill = false }: { name: IconName; size?: number; fill?: boolean }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill={fill ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
+  const { prism } = useAppearance();
+  if (prism) return <InkIcon name={name} size={size} fill={fill} />;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      shapeRendering="crispEdges"
+      fill="currentColor"
+      fillRule="evenodd"
+      aria-hidden="true"
+    >
+      <path d={fill || !cutouts[name] ? paths[name] : `${paths[name]} ${cutouts[name]}`} />
+    </svg>
+  );
 }

@@ -83,7 +83,7 @@ fn profile_tail(protocol: usize, name: &str, tail: &[u8]) -> bool {
     }
 }
 
-async fn preamble<R: AsyncRead + Unpin>(src: &mut R, name: &str) -> io::Result<Vec<u8>> {
+async fn preamble<R: AsyncRead + Unpin>(src: &mut R, name: &str) -> io::Result<(Vec<u8>, bool)> {
     let mut prefix = Vec::with_capacity(128);
     let first = packet(src, &mut prefix).await?;
     let mut fields = &prefix[first];
@@ -117,22 +117,23 @@ async fn preamble<R: AsyncRead + Unpin>(src: &mut R, name: &str) -> io::Result<V
     } else {
         return Err(invalid());
     }
-    Ok(prefix)
+    Ok((prefix, intent == 2))
 }
 
 pub(super) async fn forward<S: AsyncRead + AsyncWrite + Unpin>(
     mut incoming: S,
-    port: u16,
+    room: &crate::Room,
     name: &str,
 ) -> io::Result<()> {
-    let prefix = timeout(Duration::from_secs(10), preamble(&mut incoming, name)).await??;
+    let (prefix, login) = timeout(Duration::from_secs(10), preamble(&mut incoming, name)).await??;
     let mut game = timeout(
         Duration::from_secs(4),
-        TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
+        TcpStream::connect(SocketAddrV4::new(Ipv4Addr::LOCALHOST, room.backend)),
     )
     .await??;
     game.set_nodelay(true)?;
     game.write_all(&prefix).await?;
+    let _playing = login.then(|| room.presence.enter(&room.owner, name));
     tokio::io::copy_bidirectional(&mut incoming, &mut game).await?;
     Ok(())
 }
@@ -157,7 +158,7 @@ pub(super) mod tests {
         let bytes = login("Friend");
         assert_eq!(
             preamble(&mut bytes.as_slice(), "Friend").await.unwrap(),
-            bytes
+            (bytes.clone(), true)
         );
         for name in ["friend", "Friend2", "Host"] {
             assert!(preamble(&mut bytes.as_slice(), name).await.is_err());
@@ -170,7 +171,7 @@ pub(super) mod tests {
         ping.extend([1, 0]);
         assert_eq!(
             preamble(&mut ping.as_slice(), "Friend").await.unwrap(),
-            ping
+            (ping, false)
         );
         for bad in [vec![0], vec![0xff; 4], vec![0x81, 8], bytes[..24].to_vec()] {
             assert!(preamble(&mut bad.as_slice(), "Friend").await.is_err());

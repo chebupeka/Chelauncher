@@ -34,7 +34,7 @@ export function VanillaChoice({ mode, setMode, busy, version }: Pick<Props, "mod
 }
 
 export function VanillaSettings({ mode, setMode, measure, setMeasure, busy, samples, clear }: Props) {
-  return <section className="settings-card vanilla-settings" data-glass aria-labelledby="vanilla-title">
+  return <section className="settings-card vanilla-settings" aria-labelledby="vanilla-title">
     <div className="vanilla-heading">
       <div className="settings-icon"><Icon name="bolt" size={24} /></div>
       <div><h2 id="vanilla-title">Minecraft без модов</h2>

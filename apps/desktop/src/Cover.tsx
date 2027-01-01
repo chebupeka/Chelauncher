@@ -3,22 +3,41 @@ import { invoke } from "@tauri-apps/api/core";
 import { readError, type Instance } from "./api";
 import { Panel, ErrorNote } from "./Panel";
 
-export function useCovers(packs: Instance[]) {
+export function useCovers(packs: Instance[], resting = false) {
   const [values, setValues] = useState<Record<string, string | null>>({});
-  const pending = useRef(new Set<string>());
+  const cache = useRef<Record<string, string | null>>({});
   function update(id: string, url: string | null) {
-    setValues((v) => ({ ...v, [id]: url }));
+    cache.current = { ...cache.current, [id]: url };
+    setValues(cache.current);
   }
   useEffect(() => {
-    for (const { id } of packs)
-      if (!Object.hasOwn(values, id) && !pending.current.has(id)) {
-        pending.current.add(id);
-        void invoke<string | null>("pack_cover", { instanceId: id })
-          .then((data) => setValues((prev) => (Object.hasOwn(prev, id) ? prev : { ...prev, [id]: data })))
-          .catch(() => {})
-          .finally(() => pending.current.delete(id));
+    if (resting) {
+      cache.current = {};
+      setValues({});
+      return;
+    }
+    const ids = new Set(packs.map((p) => p.id));
+    cache.current = Object.fromEntries(Object.entries(cache.current).filter(([id]) => ids.has(id)));
+    setValues(cache.current);
+    const missing = [...ids].filter((id) => !Object.hasOwn(cache.current, id));
+    let live = true;
+    async function worker() {
+      while (live) {
+        const id = missing.shift();
+        if (!id) return;
+        try {
+          const data = await invoke<string | null>("pack_cover", { instanceId: id });
+          if (live && !Object.hasOwn(cache.current, id)) update(id, data);
+        } catch {
+          /* Keep the original scene. */
+        }
       }
-  }, [packs]);
+    }
+    for (let i = 0; i < 3; i++) void worker();
+    return () => {
+      live = false;
+    };
+  }, [packs, resting]);
   return { values, update };
 }
 

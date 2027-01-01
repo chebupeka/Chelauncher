@@ -107,7 +107,9 @@ public final class ThemeBackground {
         current.draw(graphics, surface, width, height, alpha * amount, seconds);
         graphics.setColor(1, 1, 1, 1);
         // Gentle contrast just behind the shared footer.
-        graphics.fillGradient(0, height - Math.max(35, height / 6), width, height, 0x00050815, 0xCD050815);
+        if (theme != Themes.PRISM) {
+            graphics.fillGradient(0, height - Math.max(35, height / 6), width, height, 0x00050815, 0xCD050815);
+        }
         return true;
     }
 

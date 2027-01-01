@@ -59,6 +59,9 @@ public interface ThemedButton {
 
     /** Three Blender renders in one texture. The bevel never stretches at the corners. */
     final class Skin {
+        private static final int[] SPECTRUM = {
+            0xFF3757, 0xFF8A40, 0xFFDB64, 0x71F2AE, 0x2AD9EF, 0x5365FF, 0xAB57FD, 0xFF64B8
+        };
         private ResourceLocation location;
 
         public void load() {
@@ -81,9 +84,38 @@ public interface ThemedButton {
         }
 
         public void draw(GuiGraphics g, int role, int w, int h, int accent, float alpha, float hover) {
-            if (location == null) return;
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
+            boolean prism = ChelauncherMenu.theme() == Themes.PRISM;
+            if (prism) {
+                g.setColor(1, 1, 1, 1);
+                int shade = Math.round(19 + 21 * hover);
+                g.fill(0, 0, w, h, Mth.ceil(alpha * 252) << 24 | shade * 0x010101);
+                if (hover > .005f) {
+                    int opacity = Mth.ceil(alpha * hover * 255) << 24;
+                    int end = Math.round(hover * w);
+                    for (int i = 0; i < SPECTRUM.length; ++i) {
+                        int left = w * i / SPECTRUM.length;
+                        if (left >= end) break;
+                        int right = Math.min(end, w * (i + 1) / SPECTRUM.length);
+                        g.fill(left, h - 1, right, h, opacity | SPECTRUM[i]);
+                    }
+                }
+            } else if (location != null) {
+                drawBevel(g, w, h, accent, alpha, hover);
+            }
+            if (location != null && alpha >= .02f && (role == LANGUAGE || role == ACCESSIBILITY)) {
+                // GuiGraphics.fill ends its blend pass. Restore it for the
+                // textured keys so they fade in at the same rate as labels.
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                g.setColor(1, prism ? .976f : 1, prism ? .92f : 1, alpha);
+                g.blit(location, 0, 0, w, h, role == LANGUAGE ? 0f : 96f, 96f, 96, 96, 896, 288);
+            }
+            g.setColor(1, 1, 1, 1);
+        }
+
+        private void drawBevel(GuiGraphics g, int w, int h, int accent, float alpha, float hover) {
             float light = 1 + .26f * hover;
             g.setColor(light, light, light, alpha * (.90f + .10f * hover));
             strip(g, w, h, 0);
@@ -92,11 +124,6 @@ public interface ThemedButton {
                     alpha * hover);
                 strip(g, w, h, 192);
             }
-            if (role == LANGUAGE || role == ACCESSIBILITY) {
-                g.setColor(1, 1, 1, alpha);
-                g.blit(location, 0, 0, w, h, role == LANGUAGE ? 0f : 96f, 96f, 96, 96, 896, 288);
-            }
-            g.setColor(1, 1, 1, 1);
         }
 
         public void flourish(GuiGraphics g, float cx, float cy, float half, int color, float alpha, float scale) {

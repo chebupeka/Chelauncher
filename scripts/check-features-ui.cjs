@@ -123,6 +123,12 @@ function featureBackend() {
         return null;
       case "select_cover":
         return state.previews[0].iconUrl;
+      case "world_copies":
+        return {
+          enabled: true,
+          snapshots: [{ id: "fixture-room", name: "world", created: Date.now(), automatic: false, bytes: 8900000 }],
+          message: { backup: "Копия создана", export: "Архив сохранён", import: "Мир получен" }[args.which],
+        };
       case "together_status":
         return structuredClone(server);
       case "plugin:clipboard-manager|write_text":
@@ -190,6 +196,8 @@ function featureBackend() {
       case "revoke_together":
         server.participants = server.participants.filter((p) => p.nickname !== args.nickname);
         return;
+      case "together_inspect":
+        return {owner:"Mira",id:"match",names:[],bytes:0,elapsedMs:16};
       case "join_together":
         server = {
           instanceId: args.instanceId,
@@ -211,6 +219,18 @@ function featureBackend() {
       case "stop_together":
         server = { ...server, active: false, ready: false, phase: "Сервер остановлен" };
         return;
+      case "cjava_profile":
+        state.live ??= {
+          supported:true,configured:true,
+          options:{features:["battery","adaptive","minimized","warnings","autoTune","mods"],goal:60,cpuLimit:95,gpuLimit:88},
+          history:[{at:Date.now(),goal:60,nextCap:10,host:true,advice:["gpu","startup"],metrics:{
+            durationMs:60000,frames:2700,windows:30,low:12,gpuBusy:10,withGpu:12,withCpu:0,cpuBusy:0,heapPressure:0,changes:2,
+            baseChunks:12,minChunks:10,heapMib:4096,peakHeap:3200,peakCpu:0,peakGpu:77,p99Ms:44
+          },mods:[{file:"fixture-loader.jar",ms:800}]}],
+        };
+        if(args.options){state.live.options=args.options;state.live.configured=true;}
+        if(args.clear)state.live.history=[];
+        return structuredClone(state.live);
       case "hardware_profile":
         return {
           cpu: "AMD Ryzen 5 7535HS",
@@ -386,6 +406,35 @@ async function main() {
     await tool.getByRole("button", { name: /Применить графику/ }).click();
     await button("Вернуть прежние", tool).click();
     await tool.getByText(/значения восстановлены/).waitFor();
+    await button("В игре",tool).click();
+    await tool.getByText("45 FPS в среднем").waitFor();
+    await tool.getByText(/При просадках была загружена видеокарта/).waitFor();
+    const helper=tool.getByLabel("Помощник CJAVA");
+    assert.equal(await helper.isChecked(),false);
+    await helper.check();
+    await button("120",tool).click();
+    await tool.getByLabel("Показывать FPS и память поверх игры").check();
+    await shot("cjava");
+    await tool.getByText("Настроить помощника").click();
+    await tool.getByLabel("Снижать нагрузку при сворачивании").uncheck();
+    await tool.getByLabel("Порог GPU",{exact:true}).selectOption("90");
+    await shot("cjava-controls");
+    await tool.getByText("Настроить помощника").click();
+    await tool.getByText("Время запуска модов",{exact:true}).click();
+    await tool.getByText("fixture-loader.jar").waitFor();
+    await tool.getByText("Подробности замера").click();
+    await tool.getByText(/Пиковая температура · GPU 77/).waitFor();
+    assert.equal(await tool.getByText(/CPU 0 °/).count(),0);
+    const live=await page.evaluate(()=>window.modTest.live.options);
+    assert.equal(live.goal,120);
+    assert.equal(live.gpuLimit,90);
+    assert.ok(live.features.includes("overlay")&&!live.features.includes("minimized"));
+    await tool.getByText("Управление историей").click();
+    await button("Стереть замеры CJAVA этой сборки",tool).click();
+    await helper.uncheck();
+    await helper.check();
+    assert.equal(await button("120",tool).getAttribute("aria-pressed"),"true");
+    await checkPanelWidths();
     await button("Java и память", tool).click();
     assert.equal(await tool.getByLabel("Аргументы JVM сборки").isVisible(), false);
     await page.getByLabel("Память сборки в МБ").fill("3584");
@@ -497,6 +546,33 @@ async function main() {
     assert.equal(await network.locator("option:checked").innerText(), "Wi-Fi · 192.168.10.5");
     await network.selectOption("10.0.0.5");
     await shot("room-networks");
+    const roomCopies = button("Мир и копии", tool);
+    await roomCopies.scrollIntoViewIfNeeded();
+    await shot("room-files");
+    await roomCopies.click();
+    await button("Создать копию", tool).click();
+    await tool.getByText("Копия создана").waitFor();
+    await checkPanelWidths();
+    await shot("room-copies");
+    await button("Передать", tool).click();
+    await tool.getByText(/данные игроков/).waitFor();
+    await shot("room-export");
+    await button("Сохранить ZIP", tool).click();
+    await tool.getByText("Архив сохранён").waitFor();
+    await button("Принять мир", tool).click();
+    await tool.getByText(/Сначала сохраним предыдущий/).waitFor();
+    await shot("room-import");
+    await button("Выбрать архив", tool).click();
+    await tool.getByText("Мир получен").waitFor();
+    const transfers = (await roomEvents("world_copies")).filter((a) => a.which !== "list");
+    assert.deepEqual(transfers.map((a) => a.which), ["backup", "export", "import"]);
+    assert.equal(transfers[1].id, "fixture-room");
+    assert.ok(transfers.every((a) => a.target.instanceId && a.target.room === "offline"));
+    await button("Закрыть", tool).first().click();
+    await roomCopies.waitFor();
+    await tool.getByLabel("Сложность").selectOption("hard");
+    await tool.getByLabel("Режим игры").selectOption("creative");
+    await tool.getByLabel("Дальность").selectOption("12");
     await tool.getByLabel("Игроков").selectOption("6");
     await tool.getByLabel("Память сервера").selectOption("3072");
     await tool.getByLabel("Порт", { exact: true }).fill("25566");
@@ -512,6 +588,7 @@ async function main() {
     assert.equal(host.profileId, "test");
     assert.equal(host.address, "10.0.0.5");
     assert.equal(host.port, 25566);
+    assert.deepEqual(host.rules,{difficulty:"hard",gamemode:"creative",distance:12});
     assert.equal(host.acceptEula, true);
     assert.deepEqual(host.omit, ["both.jar"]);
     assert.equal(await tool.getByText("127.0.0.1:25566").isVisible(), false);
@@ -890,7 +967,8 @@ async function main() {
     server.close();
   }
 }
-main().catch((e) => {
+module.exports={featureBackend};
+if(require.main===module)main().catch((e) => {
   console.error(e);
   process.exitCode = 1;
 });

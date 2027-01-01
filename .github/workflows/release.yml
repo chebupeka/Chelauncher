@@ -73,6 +73,34 @@ jobs:
           Copy-Item -LiteralPath $setup -Destination artifacts/release/Chelauncher-Setup.exe
           Copy-Item -LiteralPath (Join-Path $target 'release/chelauncher-bootstrapper.exe') -Destination artifacts/release/Chelauncher-Downloader.exe
 
+      - name: Prepare signed in-app update when a release key is configured
+        shell: pwsh
+        env:
+          CHELAUNCHER_SIGNING_KEY: ${{ secrets.CHELAUNCHER_SIGNING_KEY }}
+          CHELAUNCHER_PUBLIC_BUILD: '1'
+          CHELAUNCHER_RELEASE_REPOSITORY: ${{ vars.CHELAUNCHER_RELEASE_REPOSITORY || github.repository }}
+        run: |
+          if (!$env:CHELAUNCHER_SIGNING_KEY) {
+            Write-Host "No app update signing key configured. Publishing the installer and downloader only."
+            exit 0
+          }
+          $target = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).target_directory
+          $version = (Get-Content 'apps/desktop/src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          node scripts/sign-update.cjs release (Join-Path $target 'release/chelauncher-desktop.exe') $version artifacts/release
+          if ($LASTEXITCODE) { throw "Cannot sign Chelauncher update" }
+
+      - name: Test signed package and automatic rollback
+        shell: pwsh
+        env:
+          CHELAUNCHER_PUBLIC_BUILD: '1'
+          CHELAUNCHER_RELEASE_REPOSITORY: ${{ vars.CHELAUNCHER_RELEASE_REPOSITORY || github.repository }}
+        run: |
+          if (Test-Path -LiteralPath 'artifacts/release/Chelauncher-Update.json') {
+            $env:CHELAUNCHER_SIGNED_FIXTURE = Join-Path $PWD 'artifacts/release'
+            cargo test --workspace --locked --release signed_package_self_check_and_rollback -- --ignored --test-threads=1
+            if ($LASTEXITCODE) { throw "Signed update or rollback check failed." }
+          }
+
       - name: Publish GitHub Release
         env:
           CHELAUNCHER_RELEASE_REPOSITORY: ${{ vars.CHELAUNCHER_RELEASE_REPOSITORY || github.repository }}
@@ -88,11 +116,19 @@ jobs:
             if ($release.isDraft -or 'Chelauncher-Setup.exe' -notin $files -or 'Chelauncher-Downloader.exe' -notin $files) {
               throw "Release $env:RELEASE_TAG already exists but is incomplete."
             }
-            Write-Host "Release $env:RELEASE_TAG already contains both Windows downloads."
+            if ((Test-Path -LiteralPath 'artifacts/release/Chelauncher-Update.json') -and
+                ('Chelauncher-Update.json' -notin $files -or 'Chelauncher-Windows-x64.exe' -notin $files)) {
+              throw "Existing release is missing a signed update asset. Check the release before retrying."
+            }
+            Write-Host "Release $env:RELEASE_TAG already contains all required downloads."
             exit 0
           }
           $flags = @('--latest', '--title', "Chelauncher $env:RELEASE_TAG", '--repo', $env:CHELAUNCHER_RELEASE_REPOSITORY)
           if ($env:CHELAUNCHER_RELEASE_REPOSITORY -eq $env:GITHUB_REPOSITORY) {
             $flags += '--verify-tag'
           }
-          gh release create $env:RELEASE_TAG artifacts/release/Chelauncher-Downloader.exe artifacts/release/Chelauncher-Setup.exe @flags --notes-file docs/release-notes.md
+          $artifacts = @('artifacts/release/Chelauncher-Downloader.exe', 'artifacts/release/Chelauncher-Setup.exe')
+          if (Test-Path -LiteralPath 'artifacts/release/Chelauncher-Update.json') {
+            $artifacts += 'artifacts/release/Chelauncher-Update.json', 'artifacts/release/Chelauncher-Windows-x64.exe'
+          }
+          gh release create $env:RELEASE_TAG @artifacts @flags --notes-file docs/release-notes.md

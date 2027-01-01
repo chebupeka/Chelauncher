@@ -1,31 +1,46 @@
-/* Chelauncher speaks the game's own GUI language: dark slabs with a hard ink outline and
-   missing corner pixels, recessed slots, a hotbar-style selector and a block-like play button.
-   The accent colour follows the season of the world behind the window. */
+@font-face {
+  font-family: "Chelauncher Block";
+  src: url("../assets/fonts/chelauncher-block.woff2?no-inline") format("woff2");
+  font-display: swap;
+}
+
 :root {
   font-family: var(--sans);
   color: var(--text);
   background: var(--night);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
   color-scheme: dark;
   --sans: "Segoe UI Variable Text", "Segoe UI", Inter, Arial, sans-serif;
   --display: "Segoe UI Variable Display", "Segoe UI", Inter, Arial, sans-serif;
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
-  --night: #0e0f14;
-  --ink: #07080b;
-  --slab: #16171ee6;
-  --slot: #22252f;
-  --raised: #2b2f3b;
-  --raised-hi: #383d4c;
-  --rim: #ffffff21;
+  --pixel: "Chelauncher Block", var(--mono);
+  --heading: 20px/1.2 var(--pixel);
+  --night: #101117;
+  --ink: #08090d;
+  --surface: #1d2029;
+  --slot: #14171f;
+  --raised: #373c49;
+  --raised-hi: #474f60;
+  --rim: #ffffff2b;
   --shade: #00000059;
-  --recess: inset 2px 2px 0 #0000007a, inset -2px -2px 0 #ffffff12;
-  --bevel: inset 0 2px 0 var(--rim), inset 0 -3px 0 var(--shade);
-  --text: #f5f2e9;
-  --muted: #a8a7b2;
-  --faint: #6e6d79;
-  --danger: #ff6a5c;
+  --line: #ffffff20;
+  --stone: url("../assets/panel-grain.svg");
+  --scrim: repeating-conic-gradient(#06070ac9 0 25%, #06070ada 25% 50%) 0 0 / 6px 6px;
+  --skin-stage: repeating-conic-gradient(#252b37 0 25%, #282f3d 25% 50%) center / 40px 40px;
+  /* Hard ledges for frames, buttons and recessed inventory slots. */
+  --bevel: inset 2px 2px #ffffff1f, inset -2px -3px #00000066, 0 3px #08090d73;
+  --key: inset 2px 2px #ffffff38, inset -2px -4px #00000050, inset 0 -4px #00000030;
+  --pressed: inset 2px 3px #00000050, inset -2px -2px #ffffff1a;
+  --recess: inset 2px 2px #00000085, inset -2px -2px #ffffff18;
+  --selected: color-mix(in srgb, var(--accent) 19%, var(--slot));
+  --selected-line: color-mix(in srgb, var(--accent) 72%, var(--ink));
+  --selection: inset 0 0 0 2px var(--accent), inset 0 0 0 4px var(--ink);
+  --accent-key: inset 2px 2px var(--accent-hi), inset -2px -5px var(--accent-lo), inset 0 -7px var(--accent-mid);
+  --text: #f7f5eb;
+  --muted: #bec1ca;
+  --faint: #989dad;
+  --danger: #ff7468;
   --xp: #80e81f;
   --xp-lo: #3d7c0b;
   --accent: #ff9b42;
@@ -33,8 +48,6 @@
   --accent-mid: #e07a24;
   --accent-lo: #9c4a10;
   --accent-ink: #2b1503;
-  /* A frame whose corner pixels are cut off, like every window in the game. */
-  --px2: polygon(0 2px, 2px 2px, 2px 0, calc(100% - 2px) 0, calc(100% - 2px) 2px, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 2px calc(100% - 2px), 0 calc(100% - 2px));
 }
 :root[data-season="winter"] { --accent: #8fd5ff; --accent-hi: #cdeeff; --accent-mid: #5fb3e6; --accent-lo: #2a6d9c; --accent-ink: #04202f; }
 :root[data-season="spring"] { --accent: #8ee05c; --accent-hi: #c3f5a1; --accent-mid: #63bb35; --accent-lo: #2f7414; --accent-ink: #0d2603; }
@@ -45,39 +58,66 @@ body { min-width: 860px; min-height: 600px; overflow: hidden; background: var(--
 *, *::before, *::after { -webkit-user-select: none; user-select: none; }
 input, textarea { -webkit-user-select: text; user-select: text; }
 img { -webkit-user-drag: none; }
-button, input, select, textarea { font: inherit; }
-button { color: inherit; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease, transform .12s ease, box-shadow .12s ease, filter .15s ease, opacity .15s ease; }
+button, input, select, textarea { border-radius: 0; font: inherit; }
+button { color: inherit; cursor: pointer; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg { flex: none; }
 ::selection { background: var(--accent); color: var(--accent-ink); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* The world: the scene fills the window, sharp on the play screen and out of focus in menus. */
+/* The world: dim the scenery behind menus without blurring the blocks. */
 .app-frame { position: relative; isolation: isolate; display: grid; grid-template-columns: 68px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 14px; width: 100%; height: 100%; overflow: clip; padding: 12px; }
-.app-frame::before { content: ""; position: absolute; z-index: -3; inset: -40px; background: var(--world) center 55% / cover, var(--night); filter: blur(26px) brightness(.38) saturate(.85); transition: filter .6s ease; pointer-events: none; }
+.app-frame::before { content: ""; position: absolute; z-index: -3; inset: -40px; background: var(--world) center 55% / cover, var(--night); filter: brightness(.26) saturate(.75); pointer-events: none; }
 .app-frame[data-page="play"]::before { filter: none; }
 
 .app-frame::after { content: ""; position: absolute; z-index: -2; inset: 0; background: radial-gradient(ellipse 90% 60% at 50% 115%, #000000b8, transparent 70%), linear-gradient(90deg, #00000080, transparent 18%); pointer-events: none; }
 .seasonal-scene { position: fixed; z-index: -1; inset: 0; width: 100%; height: 100%; pointer-events: none; user-select: none; }
 .seasonal-scene[hidden] { display: none; }
 
-/* Rail: the navigation is an inventory column; 1–4 pick a slot. */
-.rail { position: relative; z-index: 8; display: flex; flex-direction: column; align-items: center; min-height: 0; padding: 12px 0 10px; }
-.rail::before { content: ""; position: absolute; z-index: -1; inset: 0; border: 2px solid var(--ink); background: linear-gradient(#1a1c25eb, #111218eb); box-shadow: var(--bevel); backdrop-filter: blur(14px); clip-path: var(--px2); }
-.nav-list { display: grid; gap: 8px; }
-.nav-item, .rail-profile, .tool-slot, .icon-button, .card-mods { position: relative; display: grid; place-items: center; flex: none; padding: 0; border: 0; border-radius: 2px; background: var(--slot); box-shadow: var(--recess); color: var(--muted); }
-.nav-item, .rail-profile { width: 48px; height: 48px; }
-.nav-item:hover:not(:disabled), .rail-profile:hover:not(:disabled), .tool-slot:hover:not(:disabled), .icon-button:hover:not(:disabled), .card-mods:hover:not(:disabled) { background: #30343f; color: var(--text); }
-.nav-item.active, .rail-profile.active { z-index: 1; background: #363b4a; color: var(--accent); box-shadow: 0 0 0 2px #f4f6fa, 0 0 0 4px var(--ink), 0 0 22px color-mix(in srgb, var(--accent) 40%, transparent); }
-.nav-item.active svg { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 70%, transparent)); }
+/* A fixed first column keeps each icon still when labels open over the page. */
+.rail {
+  position: relative; z-index: 8; display: flex; flex-direction: column;
+  width: 68px; min-height: 0; padding: 8px; border: 2px solid var(--ink);
+  background: var(--stone), var(--surface); box-shadow: var(--bevel);
+  transition: width 120ms steps(7);
+}
+.rail:is(:hover:not([data-picked]), :has(:focus-visible)) { width: 212px; transition-delay: 80ms; }
+.nav-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.nav-item, .rail-profile, .tool-slot, .icon-button, .card-mods {
+  position: relative; display: grid; place-items: center; flex: none; padding: 0;
+  border: 0; background: var(--slot); box-shadow: var(--recess); color: var(--muted);
+}
+.nav-item, .rail-profile {
+  width: 100%; height: 48px; grid-template-columns: 48px minmax(0, 1fr);
+  overflow: hidden;
+}
+.nav-item > svg { width: 24px; height: 24px; filter: drop-shadow(0 2px var(--ink)); }
+.nav-item:is(:hover, :focus-visible):enabled, .rail-profile:is(:hover, :focus-visible),
+.tool-slot:hover:enabled, .icon-button:hover:enabled, .card-mods:hover:enabled {
+  background: var(--raised); color: var(--text);
+}
+.rail :is(.nav-item, .rail-profile).active {
+  background: var(--selected); color: var(--accent); box-shadow: var(--selection);
+}
+.rail :is(.nav-item, .rail-profile):focus-visible { outline-offset: -2px; outline-color: var(--text); }
 .nav-item:disabled { cursor: wait; }
-.slot-key { position: absolute; top: 3px; left: 5px; color: #ffffff3d; font: 600 9px/1 var(--mono); }
-.nav-item.active .slot-key { color: #ffffffb3; }
+.slot-key {
+  position: absolute; top: 4px; right: 5px;
+  color: var(--faint); font: 10px/1 var(--pixel); text-shadow: 1px 1px var(--ink);
+}
+.nav-item.active .slot-key { color: var(--accent-hi); }
 .rail-profile { margin-top: auto; }
+.rail-label {
+  justify-self: start; max-width: 100%; padding-right: 14px; padding-block: 3px;
+  font: 20px/1.1 var(--pixel); text-shadow: 0 2px var(--ink);
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+  opacity: 0;
+}
+.rail:is(:hover:not([data-picked]), :has(:focus-visible)) .rail-label { opacity: 1; transition: opacity 0s .2s; }
 
-/* Tooltips look like item tooltips in the game. */
-.tip { position: absolute; z-index: 40; padding: 5px 8px 6px; border: 2px solid #1b0a33; background: #100816f2; box-shadow: inset 0 0 0 1px #5427b8a6; color: #fff; font: 600 12px/1.2 var(--mono); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s ease, transform .12s ease; }
+/* Tooltips */
+.tip { position: absolute; z-index: 40; padding: 5px 8px 6px; border: 2px solid var(--ink); background: var(--surface); box-shadow: var(--bevel); color: #fff; font: 600 12px/1.2 var(--mono); white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .12s ease, transform .12s ease; }
 .rail .tip { top: 50%; left: calc(100% + 14px); transform: translate(-4px, -50%); }
 .rail button:hover .tip, .rail button:focus-visible .tip { opacity: 1; transform: translate(0, -50%); }
 .tool-slot .tip, .card-launch .tip { bottom: calc(100% + 8px); left: 50%; transform: translate(-50%, 4px); }
@@ -91,7 +131,7 @@ svg { flex: none; }
 .workspace { position: relative; min-width: 0; min-height: 0; height: 100%; overflow: clip; }
 .drag-region { position: absolute; z-index: 9; top: 0; left: 0; right: 120px; height: 40px; }
 .window-controls { position: absolute; z-index: 10; top: 0; right: 0; display: flex; gap: 4px; }
-.window-controls button { display: grid; place-items: center; width: 34px; height: 30px; padding: 0; border: 2px solid var(--ink); background: #16171ed9; box-shadow: inset 0 2px 0 var(--rim), inset 0 -2px 0 var(--shade); color: var(--muted); backdrop-filter: blur(10px); clip-path: var(--px2); }
+.window-controls button { display: grid; place-items: center; width: 34px; height: 30px; padding: 0; border: 2px solid var(--ink); background: var(--raised); box-shadow: var(--key); color: var(--text); }
 .window-controls button:hover { background: var(--raised-hi); color: var(--text); }
 .window-controls button:last-child:hover { background: #c42b1c; color: #fff; }
 .page-scroll { width: 100%; height: calc(100% - 46px); margin-top: 46px; overflow: auto; padding: 0 4px 24px 0; }

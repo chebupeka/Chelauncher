@@ -29,6 +29,9 @@ mod export;
 pub use export::ExportReport;
 #[path = "mrpack_download.rs"]
 mod download;
+#[path = "room.rs"]
+mod room;
+pub use room::{RoomMod, room_inventory, room_missing, validate_room};
 
 const MAX_FILE: u64 = 1024 * 1024 * 1024;
 const MAX_TOTAL: u64 = 8 * MAX_FILE;
@@ -342,7 +345,7 @@ impl CurseForgeInstaller {
             let client = download::client()?;
             let jobs = selected
                 .into_iter()
-                .map(|entry| download::get(&client, entry, &game))
+                .map(|entry| download::get(&client, &self.pack_transfers, entry, &game))
                 .collect::<Vec<_>>();
             for (name, link) in stream::iter(jobs)
                 .buffer_unordered(5)

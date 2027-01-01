@@ -17,3 +17,7 @@ node_modules/
 /Chelauncher-working.exe
 /.claude/launch.json
 /artifacts/
+
+# Local updater stores the previous executable and installation state.
+.chelauncher-update/
+*.dpapi

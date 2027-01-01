@@ -22,6 +22,7 @@ use tracing::{info, warn};
 use crate::{
     hash::{file_matches, verify_file},
     proxy::SharedClient,
+    transfers::{Ticket, TransferCenter},
 };
 
 /// Attempts that end without new bytes on disk; attempts that got further are not counted.
@@ -41,6 +42,7 @@ const OPEN_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, Clone)]
 pub struct HttpDownloadManager {
+    center: Arc<TransferCenter>,
     client: SharedClient,
     /// For requests with custom credentials: redirects never leave the original host.
     authenticated_client: SharedClient,
@@ -80,6 +82,7 @@ impl HttpDownloadManager {
 
     fn with_timing(read_timeout: Duration, first_retry_delay: Duration) -> Result<Self> {
         Ok(Self {
+            center: Arc::default(),
             client: download_client(read_timeout, || Policy::limited(10))?,
             authenticated_client: download_client(read_timeout, || {
                 Policy::custom(same_host_redirect)
@@ -102,6 +105,17 @@ impl HttpDownloadManager {
     /// Counters of every download made through this manager, for progress display.
     pub fn activity(&self) -> Arc<DownloadActivity> {
         self.activity.clone()
+    }
+
+    /// Live transfers shared even when a caller has its own progress counters.
+    pub fn center(&self) -> &TransferCenter {
+        &self.center
+    }
+
+    /// Also used by pack downloads with a more restrictive redirect policy.
+    #[must_use]
+    pub fn shared_center(&self) -> Arc<TransferCenter> {
+        self.center.clone()
     }
 
     fn destination_lock(&self, destination: &Path) -> Arc<tokio::sync::Mutex<()>> {
@@ -129,6 +143,7 @@ impl HttpDownloadManager {
         request: &DownloadRequest,
         part_path: &Path,
         resume: &mut Resume,
+        ticket: &Ticket,
         cancellation: &CancellationToken,
     ) -> std::result::Result<(), Failure> {
         let mut headers = request_headers(request).map_err(Failure::Fatal)?;
@@ -191,8 +206,9 @@ impl HttpDownloadManager {
             resume.validator = Some(current);
         }
 
+        ticket.start(start, response.content_length());
         let downloaded = self
-            .receive(request, response, part_path, start, cancellation)
+            .receive(request, response, part_path, start, ticket, cancellation)
             .await?;
         if let Some(expected) = request.expected_size
             && downloaded != expected
@@ -228,6 +244,7 @@ impl HttpDownloadManager {
         response: Response,
         part_path: &Path,
         start: u64,
+        ticket: &Ticket,
         cancellation: &CancellationToken,
     ) -> std::result::Result<u64, Failure> {
         // A short wait covers a just-deleted `.part` that is still pending deletion.
@@ -246,6 +263,9 @@ impl HttpDownloadManager {
         let mut stream = response.bytes_stream();
         let received = async {
             loop {
+                if !ticket.allow(0, cancellation).await {
+                    return Err(Failure::Fatal(cancelled()));
+                }
                 let chunk = tokio::select! {
                     () = cancellation.cancelled() => return Err(Failure::Fatal(cancelled())),
                     chunk = stream.next() => chunk,
@@ -255,7 +275,6 @@ impl HttpDownloadManager {
                 };
                 let chunk = chunk.map_err(|error| transport_failure(&error))?;
                 downloaded = downloaded.saturating_add(chunk.len() as u64);
-                self.activity.received(chunk.len() as u64);
                 if let Some(expected) = request.expected_size
                     && downloaded > expected
                 {
@@ -264,9 +283,17 @@ impl HttpDownloadManager {
                         "download exceeded declared size",
                     )));
                 }
-                file.write_all(&chunk)
-                    .await
-                    .map_err(|error| part_failure(part_path, &error))?;
+                for block in chunk.chunks(ticket.quantum()) {
+                    let bytes = block.len() as u64;
+                    if !ticket.allow(bytes, cancellation).await {
+                        return Err(Failure::Fatal(cancelled()));
+                    }
+                    file.write_all(block)
+                        .await
+                        .map_err(|error| part_failure(part_path, &error))?;
+                    self.activity.received(bytes);
+                    ticket.received(bytes);
+                }
             }
         }
         .await;
@@ -323,19 +350,26 @@ impl DownloadManager for HttpDownloadManager {
             .map_err(|error| DomainError::Io(error.to_string()))?;
         let part_path = part_path(&request.destination);
 
+        let mut ticket = self
+            .center
+            .enqueue(&request.destination, request.expected_size);
         let mut resume = Resume::default();
         let mut failures = 0;
         let mut furthest = 0;
         let mut attempt = 0;
         loop {
+            if !ticket.allow(0, &cancellation).await {
+                return Err(cancelled());
+            }
             attempt += 1;
             info!(url = %request.url, attempt, "starting download");
             let failure = match self
-                .download_once(request, &part_path, &mut resume, &cancellation)
+                .download_once(request, &part_path, &mut resume, &ticket, &cancellation)
                 .await
             {
                 Ok(()) => {
                     replace_file(&part_path, &request.destination, &cancellation).await?;
+                    ticket.complete();
                     self.activity.file_done();
                     return Ok(request.destination.clone());
                 }
@@ -894,6 +928,68 @@ mod tests {
     fn manager() -> HttpDownloadManager {
         HttpDownloadManager::with_timing(Duration::from_millis(500), Duration::from_millis(10))
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn center_pauses_and_throttles_concurrent_http_transfers_together() {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let data = content(32 * 1024);
+            let payload = data.clone();
+            let server = serve(move |_, head| Reply::Close(file_response(&payload, head, true)));
+            let temp = tempfile::tempdir().unwrap();
+            let launch = HttpDownloadManager::new().unwrap();
+            let background = launch.separate_progress();
+            let center = launch.center();
+            center.configure(None, Some(true), Some(128));
+            let mut jobs = tokio::task::JoinSet::new();
+            for index in 0..8 {
+                let name = format!("file-{index}.jar");
+                let request = request(&server, &name, temp.path().join(&name), &data);
+                let manager = if index % 2 == 0 { &launch } else { &background }.clone();
+                jobs.spawn(async move {
+                    manager
+                        .download(&request, CancellationToken::new())
+                        .await
+                        .unwrap()
+                });
+            }
+            while center.snapshot().count < 8 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let queue = center.snapshot();
+            assert!(queue.paused && queue.rows.iter().all(|r| r.bytes == 0));
+            assert!(server.requests().is_empty());
+            let held = queue.rows[0].id;
+            center.configure(Some(held), Some(true), None);
+            let start = Instant::now();
+            center.configure(None, Some(false), None);
+            let open = center.snapshot();
+            assert_eq!(
+                open.rows.iter().filter(|r| !r.waiting && !r.paused).count(),
+                6
+            );
+            let mut speed_seen = false;
+            while center.snapshot().count > 1 {
+                speed_seen |= center.snapshot().per_second > 0;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let last = center.snapshot();
+            assert_eq!(last.completed.len(), 7);
+            assert!(last.rows[0].paused && last.rows[0].bytes == 0);
+            assert!(speed_seen);
+            // 224 KiB at a single 128 KiB/s limit takes 1.75 s, less one quantum.
+            assert!(start.elapsed() >= Duration::from_millis(1600));
+            center.configure(Some(held), Some(false), None);
+            while let Some(done) = jobs.join_next().await {
+                assert_eq!(std::fs::read(done.unwrap()).unwrap(), data);
+            }
+            let finished = center.snapshot();
+            assert_eq!(finished.count, 0);
+            assert_eq!(finished.completed.len(), 8);
+            assert_eq!(server.requests().len(), 8);
+        })
+        .await
+        .expect("transfer queue did not release all jobs");
     }
 
     #[test]

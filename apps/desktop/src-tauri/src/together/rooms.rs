@@ -62,7 +62,19 @@ impl Session {
         Ok(())
     }
 
-    fn with_service<T>(
+    pub(super) fn friend_room(&self, id: Uuid, profile: Uuid) -> DomainResult<Uuid> {
+        let current = self.lock();
+        current
+            .status
+            .instance_id
+            .filter(|_| {
+                ready(&current.status, id)
+                    && current.status.role == Role::Host
+                    && current.status.profile_id == Some(profile)
+            })
+            .ok_or_else(|| conflict("Выберите профиль хозяина комнаты."))
+    }
+    pub(super) fn with_service<T>(
         &self,
         id: Uuid,
         apply: impl FnOnce(&Service) -> DomainResult<T>,
@@ -287,7 +299,7 @@ pub async fn join_together(
                     return Ok(());
                 }
                 current.monitor = guest.monitor();
-                current.status.internet = current.monitor.as_ref().map(|_| Internet::Online);
+                current.status.internet = internet.then_some(Internet::Online);
                 current.status.address = guest.address().to_string();
                 current.status.ready = true;
                 current.status.phase = "Вы в комнате".into();

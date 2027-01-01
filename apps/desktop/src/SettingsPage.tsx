@@ -1,3 +1,7 @@
+import { DesignPicker, PrismSettings, useAppearance } from "./prism/appearance";
+import { StorageSettings } from "./StorageSettings";
+import type { Instance } from "./api";
+import { Colors } from "./Personalize";
 import { useState } from "react";
 import { launcherApi, type VanillaMode, type SystemMemory, type GlobalSettings } from "./api";
 import { readSamples, saveSamples } from "./vanillaPerformance";
@@ -96,14 +100,19 @@ export function useLaunchSettings(
 }
 
 export function SettingsPage({
+  packs,
+  selected,
   values,
   atmosphereEnabled,
   toggleAtmosphere,
 }: {
+  packs: Instance[];
+  selected?: string;
   values: ReturnType<typeof useLaunchSettings>;
   atmosphereEnabled: boolean;
   toggleAtmosphere: () => void;
 }) {
+  const { prism } = useAppearance();
   const {
     vanillaMode,
     measureVanilla,
@@ -129,7 +138,8 @@ export function SettingsPage({
   return (
     <div className="page-scroll settings-page">
       <div className="settings-grid">
-        <section className="settings-card" data-glass>
+        <DesignPicker />
+        <section className="settings-card">
           <div className="settings-icon">
             <Icon name="layers" size={24} />
           </div>
@@ -176,7 +186,7 @@ export function SettingsPage({
             {settingsBusy ? "Сохранение…" : "Сохранить"}
           </button>
         </section>
-        <section className="settings-card" data-glass>
+        <section className="settings-card">
           <div className="settings-icon">
             <Icon name="monitor" size={24} />
           </div>
@@ -247,12 +257,16 @@ export function SettingsPage({
             saveSamples([]);
           }}
         />
-        <section className="settings-card atmosphere-settings" data-glass>
+        <StorageSettings packs={packs} selected={selected} />
+        <PrismSettings />
+        <Colors />
+        {!prism && <section className="settings-card atmosphere-settings">
           <div className="settings-icon">
             <Icon name="palette" size={24} />
           </div>
           <div>
             <h2>Сезонная атмосфера</h2>
+            <small className="settings-footnote">Менять лесной фон и эффекты по времени года.</small>
           </div>
           <button
             type="button"
@@ -264,7 +278,7 @@ export function SettingsPage({
           >
             <span />
           </button>
-        </section>
+        </section>}
       </div>
     </div>
   );

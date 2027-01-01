@@ -2,10 +2,12 @@
 //! sees loopback connections. Public addresses, DNS names and unauthenticated
 //! game sockets are never accepted by the LAN listener.
 mod adapters;
+pub mod contacts;
 mod game;
 mod internet;
 mod invites;
 mod network;
+mod presence;
 mod tls;
 mod transport;
 
@@ -13,6 +15,7 @@ pub use adapters::{LanChoice, network_choices};
 pub use internet::{Link, Monitor};
 pub use invites::Participant;
 pub use network::addresses;
+pub use presence::Visit;
 
 use chelauncher_domain::{DomainError, Result, profile::validate_nickname};
 use invites::{InternetTicket, Roster, Ticket};
@@ -72,6 +75,8 @@ struct Room {
     port: u16,
     players: u8,
     backend: u16,
+    manifest: std::sync::OnceLock<Vec<u8>>,
+    presence: presence::Presence,
 }
 
 /// A reservation belongs to one host. No invitations until committed.
@@ -111,8 +116,7 @@ impl Sharing {
                 let gate = Arc::new(Gateway {
                     identity,
                     roster: roster.clone(),
-                    game: room.version.clone(),
-                    backend: room.backend,
+                    room: room.clone(),
                 });
                 tokio::spawn(serve(socket, Some(network), stop.clone(), move |s| {
                     gate.clone().handle(s)
@@ -183,6 +187,8 @@ impl Host {
             port,
             players,
             backend: local_port(&backend)?,
+            manifest: std::sync::OnceLock::new(),
+            presence: presence::Presence::default(),
         });
         let remote = if ip == Ipv4Addr::LOCALHOST {
             None
@@ -197,6 +203,18 @@ impl Host {
         })
     }
 
+    /// Accessible only to a valid, unconsumed nickname-bound invitation.
+    /// The server may not change this list during an active session.
+    pub fn set_manifest(&self, data: Vec<u8>) -> Result<()> {
+        if data.len() > transport::MAX_MANIFEST {
+            return Err(problem("Слишком большой список модов."));
+        }
+        self.room
+            .manifest
+            .set(data)
+            .map_err(|_| problem("Список уже задан."))
+    }
+
     /// The caller must bind the game server to 127.0.0.1 and this port.
     pub fn game_port(&self) -> u16 {
         self.room.backend
@@ -208,7 +226,7 @@ impl Host {
         let room = self.room.clone();
         tokio::spawn(serve(self.local, None, stop.clone(), move |stream| {
             let room = room.clone();
-            async move { game::forward(stream, room.backend, &room.owner).await }
+            async move { game::forward(stream, &room, &room.owner).await }
         }));
         let admission = self.remote.map(Sharing::start);
         drop(self.backend);
@@ -288,10 +306,25 @@ impl Service {
             Destination::Internet(endpoint) => internet::invite(endpoint, &access.roster, name),
         }
     }
+    /// A failed notification can only cancel its own unclaimed ticket.
+    pub fn revoke_unused(&self, name: &str, code: &str) -> bool {
+        let Ok(key) = InternetTicket::decode(code, name)
+            .map(|t| t.key)
+            .or_else(|_| Ticket::decode(code, name).map(|t| t.key))
+        else {
+            return false;
+        };
+        self.admission
+            .as_ref()
+            .is_some_and(|a| a.roster.revoke_unused(name, &key))
+    }
     pub fn revoke(&self, name: &str) -> bool {
         self.admission
             .as_ref()
             .is_some_and(|access| access.roster.revoke(name))
+    }
+    pub fn visits(&self) -> Vec<Visit> {
+        self.room.presence.visits()
     }
     pub fn participants(&self) -> Vec<Participant> {
         self.admission
@@ -308,7 +341,7 @@ pub struct Guest {
     link: GuestLink,
 }
 enum GuestLink {
-    Lan(Box<TlsStream<tokio::net::TcpStream>>, Arc<Remote>),
+    Lan(Box<TlsStream<tokio::net::TcpStream>>, Arc<Remote>, Monitor),
     Internet(internet::Client),
 }
 impl fmt::Debug for Guest {
@@ -319,6 +352,22 @@ impl fmt::Debug for Guest {
     }
 }
 impl Guest {
+    /// Compare a host's mod list without spending the one-time invitation.
+    pub async fn inspect(code: &str, name: &str, game: &str) -> Result<Vec<u8>> {
+        validate(name, game)?;
+        if code.trim().starts_with("CT2-") {
+            return internet::inspect(InternetTicket::decode(code, name)?, game).await;
+        }
+        let ticket = Ticket::decode(code, name)?;
+        let source = network::client(*ticket.endpoint.ip())?.ip;
+        let peer = Peer {
+            endpoint: ticket.endpoint,
+            source,
+            pin: ticket.pin,
+        };
+        transport::inspect_lan(peer, ticket.key, &ticket.name, game).await
+    }
+
     pub async fn join(code: &str, name: &str, game: &str) -> Result<Self> {
         validate(name, game)?;
         if code.trim().starts_with("CT2-") {
@@ -349,7 +398,7 @@ impl Guest {
         Ok(Self {
             local,
             port,
-            link: GuestLink::Lan(Box::new(socket), remote),
+            link: GuestLink::Lan(Box::new(socket), remote, Monitor::lan()),
         })
     }
 
@@ -359,7 +408,7 @@ impl Guest {
 
     pub fn monitor(&self) -> Option<Monitor> {
         match &self.link {
-            GuestLink::Lan(..) => None,
+            GuestLink::Lan(_, _, meter) => Some(meter.clone()),
             GuestLink::Internet(client) => Some(client.monitor()),
         }
     }
@@ -367,11 +416,11 @@ impl Guest {
     pub async fn run(self, stop: CancellationToken) -> Result<()> {
         match self.link {
             GuestLink::Internet(client) => client.run(self.local, stop).await,
-            GuestLink::Lan(socket, remote) => {
+            GuestLink::Lan(socket, remote, meter) => {
                 let serving = serve(self.local, None, stop, move |s| remote.clone().handle(s));
                 tokio::select! {
                     ()=serving=>Ok(()),
-                    result=heartbeat(*socket)=>result,
+                    result=heartbeat(*socket,&meter)=>result,
                 }
             }
         }

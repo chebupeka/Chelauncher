@@ -218,6 +218,10 @@ export type LaunchStage = "MINECRAFT" | "RESOURCES" | "JAVA" | "LOADER" | "START
 
 export type LaunchProgress = {
   running: boolean;
+  opening?: boolean;
+  windowVisible?: boolean;
+  boot?: "java" | "loader" | "mods" | "client" | "graphics" | null;
+  scene?: "intro" | "menu" | "panorama";
   stage: LaunchStage | null;
   filesPlanned: number;
   filesDone: number;
@@ -256,12 +260,16 @@ export const launcherApi = {
   deleteInstance: (instanceId: string) => invoke<void>("delete_instance", { instanceId }),
   loaderVersions: (minecraftVersion: string, loaderType: LoaderType) =>
     invoke<LoaderVersion[]>("list_loader_versions", { minecraftVersion, loaderType }),
-  launchInstance: (instanceId: string, profileId: string, withoutOptimizations = false, togetherSession?: string) =>
-    invoke<ProcessExit>("launch_instance", { instanceId, profileId, withoutOptimizations, ...(togetherSession ? { togetherSession } : {}) }),
-  launchVersion: (minecraftVersion: string, loaderType: LoaderType, profileId: string, withoutOptimizations = false) =>
-    invoke<ProcessExit>("launch_version", { minecraftVersion, loaderType, profileId, withoutOptimizations }),
+  launchInstance: (instanceId: string, profileId: string, withoutOptimizations = false, togetherSession?: string,
+    prism?: boolean, prismTheme?: import("./prism/theme").Theme) =>
+    invoke<ProcessExit>("launch_instance", { instanceId, profileId, withoutOptimizations,
+      ...(togetherSession ? { togetherSession } : {}), prism, prismTheme }),
+  launchVersion: (minecraftVersion: string, loaderType: LoaderType, profileId: string, withoutOptimizations = false,
+    prism?: boolean, prismTheme?: import("./prism/theme").Theme) =>
+    invoke<ProcessExit>("launch_version", { minecraftVersion, loaderType, profileId, withoutOptimizations, prism, prismTheme }),
+  keepLauncherVisible: () => invoke<void>("keep_launcher_visible"),
   cancelLaunch: () => invoke<void>("cancel_launch"),
-  launchProgress: () => invoke<LaunchProgress>("launch_progress"),
+  launchProgress: (animationPending = false) => invoke<LaunchProgress>("launch_progress", { animationPending }),
   openInstanceFolder: (instanceId: string) => invoke<void>("open_instance_folder", { instanceId }),
   openVersionFolder: (minecraftVersion: string, loaderType: LoaderType) =>
     invoke<void>("open_version_folder", { minecraftVersion, loaderType }),

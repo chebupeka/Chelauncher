@@ -58,6 +58,7 @@ impl<'a> ModWrite<'a> {
 pub struct CurseForgeInstaller {
     repository: Arc<dyn InstanceRepository>,
     downloads: Arc<dyn DownloadManager>,
+    pack_transfers: Arc<chelauncher_platform::transfers::TransferCenter>,
     extractor: Arc<dyn ArchiveExtractor>,
     loaders: Arc<dyn LoaderRegistry>,
     instances_root: PathBuf,
@@ -96,6 +97,15 @@ impl std::fmt::Debug for CurseForgeInstaller {
 }
 
 impl CurseForgeInstaller {
+    #[must_use]
+    pub fn with_transfer_center(
+        mut self,
+        center: Arc<chelauncher_platform::transfers::TransferCenter>,
+    ) -> Self {
+        self.pack_transfers = center;
+        self
+    }
+
     /// Keep manifest locks, limits and caches shared with background content jobs.
     #[must_use]
     pub fn with_downloads(&self, downloads: Arc<dyn DownloadManager>) -> Self {
@@ -116,6 +126,7 @@ impl CurseForgeInstaller {
         Self {
             repository,
             downloads,
+            pack_transfers: Arc::default(),
             extractor,
             loaders,
             instances_root,
@@ -1575,7 +1586,7 @@ pub use manage::{ModUpdateReport, UpdateChoice, UpdatePreview};
 mod local_jars;
 #[path = "mrpack.rs"]
 mod mrpack;
-pub use mrpack::ExportReport;
+pub use mrpack::{ExportReport, RoomMod, room_inventory, room_missing, validate_room};
 #[path = "menu_mod.rs"]
 mod menu_mod;
 #[path = "mod_metadata.rs"]

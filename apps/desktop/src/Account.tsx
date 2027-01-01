@@ -3,6 +3,8 @@ import { createPortal } from "react-dom";
 import { launcherApi, readError, type Profile, type SkinModel } from "./api";
 import { type Activity, dayKey, liveStreak, shiftDay, useActivity } from "./activity";
 import { Icon, type IconName } from "./Icon";
+import { WindowControls } from "./LauncherChrome";
+import { PrismMark, useAppearance } from "./prism/appearance";
 import { Hotbar } from "./Pickers";
 import { PlayerHead, rememberSkin, useSkin, useSkinUrl } from "./PlayerHead";
 import { SkinViewer } from "./SkinViewer";
@@ -56,14 +58,14 @@ export function AccountPage({ profile, onProfile, onSwitch }: { profile: Profile
 
   return <div className="page-scroll account-page">
     {wardrobe&&<Suspense fallback={<p role="status">Открываем гардероб…</p>}><Wardrobe profile={profile} png={png} onProfile={onProfile} close={()=>setWardrobe(false)}/></Suspense>}
-    <section className="account-stage" data-glass>
+    <section className="account-stage">
       <SkinViewer src={url} slim={slim} scale={10} />
       <Hotbar label="Модель скина" className="model-picker" value={profile.skinModel} disabled={busy} onChange={model => void changeModel(model)} slots={[
         { value: "CLASSIC", label: "Classic", hint: "Широкие руки, как у Стива", art: <ArmArt slim={false} /> },
         { value: "SLIM", label: "Slim", hint: "Тонкие руки, как у Алекс", art: <ArmArt slim /> },
       ]} />
     </section>
-    <section className="account-card" data-glass>
+    <section className="account-card">
       <div className="account-identity">
         <PlayerHead profile={profile} size={80} className="account-head" />
         <div><h1>{profile.nickname}</h1><span>Офлайн-аккаунт{Number.isNaN(since.getTime()) ? "" : ` · с ${since.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}`}</span></div>
@@ -220,7 +222,9 @@ function ArmArt({ slim }: { slim: boolean }) {
 }
 
 /** Steam-like switcher: remembered accounts as heads watching the cursor, plus a new one. */
-export function AccountSwitcher({ profiles, activeId, onPick, onCreated, onClose }: { profiles: Profile[]; activeId?: string; onPick: (profile: Profile) => void; onCreated: (profile: Profile) => void; onClose?: () => void }) {
+export function AccountSwitcher({ profiles, activeId, onPick, onCreated, onClose, online }: { profiles: Profile[]; activeId?: string; onPick: (profile: Profile) => void; onCreated: (profile: Profile) => void; onClose?: () => void; online: boolean }) {
+  const { prism } = useAppearance();
+  const first = prism && !profiles.length;
   const [adding, setAdding] = useState(profiles.length === 0);
   const [nickname, setNickname] = useState("");
   const [busy, setBusy] = useState(false);
@@ -244,7 +248,8 @@ export function AccountSwitcher({ profiles, activeId, onPick, onCreated, onClose
     finally { setBusy(false); }
   }
 
-  return createPortal(<div className="account-switcher" role="dialog" aria-modal="true" aria-labelledby="switcher-title" onMouseDown={event => { if (event.target === event.currentTarget) onClose?.(); }}>
+  return createPortal(<div className="account-switcher" data-first={first || undefined} role="dialog" aria-modal="true" aria-labelledby="switcher-title" onMouseDown={event => { if (event.target === event.currentTarget) onClose?.(); }}>
+    {prism && <><WindowControls online={online} /><div className="signin-brand"><PrismMark />Chelauncher</div></>}
     <h2 id="switcher-title">Кто играет?</h2>
     <div className="switcher-row">
       {profiles.map(profile => <button key={profile.profileId} className={`switcher-account ${profile.profileId === activeId ? "current" : ""}`} onClick={() => onPick(profile)}>
@@ -253,11 +258,12 @@ export function AccountSwitcher({ profiles, activeId, onPick, onCreated, onClose
       </button>)}
       {adding
         ? <form className="switcher-account switcher-new" onSubmit={create}>
-          <PlayerHead size={112} />
+          {!first && <PlayerHead size={112} />}
           <input value={nickname} onChange={event => setNickname(event.target.value)} placeholder="Никнейм" minLength={3} maxLength={16} pattern="[A-Za-z0-9_]{3,16}" title="3–16 символов: латиница, цифры и _" aria-label="Никнейм" autoFocus required disabled={busy} />
+          {first && <small>3–16 символов · латиница, цифры и _</small>}
           <button className="primary-button" type="submit" disabled={busy || nickname.trim().length < 3}>{busy ? "Входим…" : "Войти"}</button>
         </form>
-        : <button className="switcher-account switcher-add" onClick={() => setAdding(true)}><span aria-hidden="true">+</span><strong>Новый аккаунт</strong></button>}
+        : <button className="switcher-account switcher-add" onClick={() => setAdding(true)}><span aria-hidden="true"><Icon name="plus" size={32} /></span><strong>Новый аккаунт</strong></button>}
     </div>
     {error && <p className="skin-error" role="alert">{error}</p>}
     {onClose && <button className="secondary-button switcher-close" onClick={onClose}>Отмена</button>}

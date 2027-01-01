@@ -5,11 +5,12 @@ const { serveDist } = require("./check-mods-ui.cjs");
 const { chromium } = require("playwright");
 
 function backend() {
+  localStorage.setItem("chelauncher.prism.v1", '{"prism":false}');
   const state = window.vanillaTest = { options: null, calls: [], fail: false };
   window.__TAURI_INTERNALS__ = {
     async invoke(command, args = {}) {
       switch (command) {
-        case "list_profiles": return [{ profileId: "test", nickname: "Alex", skinModel: "CLASSIC" }];
+        case "list_profiles": return [{ profileId: "test", nickname: "Player_123456789", skinModel: "CLASSIC" }];
         case "check_connection": return true;
         case "get_settings": return state.options || { memoryMib: 4096, memoryAuto: true, extraJvmArgs: [] };
         case "set_vanilla_options": state.options = { vanillaMode: args.mode, measureVanilla: args.measure }; return;
@@ -60,6 +61,8 @@ async function main() {
     const nav = name => page.getByRole("navigation").getByRole("button", { name, exact: true }).click();
     const card = page.locator(".vanilla-settings");
     const button = name => card.getByRole("button", { name, exact: true });
+    const options = page.locator(".quick-options-button");
+    await options.click();
     const quick = page.locator(".hud .vanilla-modes");
     const launchMode = name => quick.getByRole("button", { name, exact: true });
     assert.equal(await launchMode("Legacy Java").getAttribute("aria-pressed"), "true");
@@ -70,14 +73,35 @@ async function main() {
     await loaders.getByText("Vanilla", { exact: true }).click();
     await launchMode("CJAVA").click();
     await page.waitForFunction(() => window.vanillaTest.options?.vanillaMode === "CJAVA");
+    await page.keyboard.press("Escape");
+    const toolbar = await page.evaluate(async () => {
+      await document.fonts.ready;
+      const profile = getComputedStyle(document.querySelector(".quick-profile-button"));
+      const options = getComputedStyle(document.querySelector(".quick-options-button"));
+      const surfaces = document.querySelectorAll(".rail, .nav-item, .rail-profile, .hud, .hud button, .library-toolbar, .library-toolbar button, .instance-card");
+      const rounded = [...surfaces].filter(el => getComputedStyle(el).borderRadius !== "0px");
+      return {
+        rounded: rounded.map(el => el.className),
+        consistent: ["height", "font", "border", "boxShadow", "backgroundColor"]
+          .every(prop => profile[prop] === options[prop]),
+        pixelFont: profile.fontFamily.includes("Chelauncher Block") &&
+          [...document.fonts].some(face => face.family.includes("Chelauncher Block") && face.status === "loaded"),
+      };
+    });
+    assert.deepEqual(toolbar, { rounded: [], consistent: true, pixelFont: true });
+
     // Check both sides of responsive layout changes at the minimum window height.
-    const breakpoints = [860, 861, 959, 960, 961, 980, 981, 982, 983, 984, 985, 986, 999, 1000, 1009, 1010, 1011, 1049, 1050, 1051, 1100, 1300, 1920];
+    const breakpoints = [860, 861, 899, 900, 901, 959, 960, 961, 980, 981, 982, 983, 984, 985, 986, 999, 1000, 1009, 1010, 1011, 1049, 1050, 1051, 1100, 1300, 1920];
     for (const width of breakpoints) {
       await page.setViewportSize({ width, height: 600 });
       const clipped = await page.evaluate(() => {
         const panel = document.querySelector(".library-scroll").getBoundingClientRect();
-        const controls = document.querySelectorAll(".starter-card .card-launch, .hud .vanilla-modes button, .hud .play-button");
-        if (controls.length !== 7) return ["Missing cards or launch controls"];
+        const controls = document.querySelectorAll(".starter-card .card-launch, .hud .quick-profile-button, .hud .quick-options-button, .hud .play-button, .hud .vault-trigger");
+        if (controls.length !== 8) return ["Missing cards or launch controls"];
+        const nickname = document.querySelector(".quick-profile-button strong");
+        if (nickname.scrollWidth > nickname.clientWidth + 1) return ["Truncated 16-character nickname"];
+        const hud = [...controls].filter(control => control.closest(".hud"));
+        if (new Set(hud.map(control => control.offsetHeight)).size > 1) return ["Mismatched launch control heights"];
         return [...controls].filter(control => {
           const box = control.getBoundingClientRect();
           const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
@@ -91,7 +115,14 @@ async function main() {
       await page.setViewportSize({ width, height });
       await page.mouse.move(8, 8);
       await page.screenshot({ path: path.join(out, "play-" + width + ".png") });
+      await options.click();
       assert.equal(await page.locator(".quick-loaders").evaluate(el => el.scrollWidth > el.clientWidth + 1), false);
+      assert.equal(await quick.evaluate(el=>[...el.querySelectorAll("button")].every(button=>{
+        const {x,y,width,height}=button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x+width/2,y+height/2));
+      })),true);
+      if(width===860)await page.screenshot({path:path.join(out,"launch-options.png")});
+      await page.keyboard.press("Escape");
       const cards = await page.evaluate(() => {
         const panel = document.querySelector(".library-scroll");
         const bounds = panel.getBoundingClientRect();
@@ -105,6 +136,27 @@ async function main() {
       assert.equal(cards.length, 4);
       assert.ok(cards.every(c => c.visible), JSON.stringify({ width, height, cards }));
     }
+    const search = page.getByLabel("Поиск по сборкам");
+    await search.fill("missing-pack");
+    const emptyResult = page.locator(".library .empty-results");
+    await emptyResult.getByText("Сборки не найдены").waitFor();
+    assert.notEqual(await emptyResult.evaluate(el => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+    await search.fill("");
+    await page.evaluate(() => window.dispatchEvent(new Event("offline")));
+    await emptyResult.getByText("Нет установленных сборок").waitFor();
+    for (const width of [860, 961, 1051]) {
+      await page.setViewportSize({ width, height: 600 });
+      assert.ok(await search.evaluate(input => {
+        const font = getComputedStyle(input);
+        const context = document.createElement("canvas").getContext("2d");
+        context.font = font.font;
+        const padding = parseFloat(font.paddingLeft) + parseFloat(font.paddingRight);
+        return context.measureText(input.placeholder).width + padding <= input.clientWidth;
+      }), "Clipped offline search box at " + width + "px");
+    }
+    await page.setViewportSize({ width: 860, height: 600 });
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.locator(".starter-card").first().waitFor();
     await page.getByRole("button", { name: "Список", exact: true }).click();
     await page.screenshot({ path: path.join(out, "list-860.png") });
     assert.ok(await page.locator(".library-scroll").evaluate(el => {
@@ -189,6 +241,7 @@ async function main() {
     assert.deepEqual(result.calls[2], { ...result.calls[1], withoutOptimizations: true });
     assert.equal(result.options.vanillaMode, "CJAVA");
     await page.goto(origin + "/?old");
+    await options.click();
     await page.waitForFunction(() => document.querySelector(".hud .vanilla-modes button:last-child")?.title.includes("1.5.2"));
     const hint = await launchMode("CJAVA").getAttribute("title");
     assert.ok(hint.includes("замер FPS недоступны") && !hint.includes("ускоренная проверка"));

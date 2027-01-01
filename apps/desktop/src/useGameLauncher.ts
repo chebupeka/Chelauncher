@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import {
   launcherApi,
@@ -13,6 +14,7 @@ import type { Notifications } from "./Notifications";
 import { recordSession } from "./activity";
 import { canRetryVanilla, performanceSummary, recordSample, saveSamples } from "./vanillaPerformance";
 import { rememberPlay } from "./tuning";
+import { useAppearance } from "./prism/appearance";
 type GameLaunch = {
   id: string;
   title: string;
@@ -31,11 +33,10 @@ export function useGameLauncher(
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [launchTitle, setLaunchTitle] = useState("");
-  const [cjavaRunning, setCjavaRunning] = useState(false);
+  const { prism, game: inGameTheme, theme } = useAppearance();
   const [crash, setCrash] = useState<{ title: string; exit: ProcessExit; id: string; retry?: () => void } | null>(null);
   async function runGame(game: GameLaunch, safe = false) {
     const { id, title, profileId, version, loader, start } = game;
-    setCjavaRunning(!safe && loader === "VANILLA" && vanillaMode === "CJAVA");
     setLaunchingId(id);
     setRunningId(id);
     setLaunchTitle(title);
@@ -67,10 +68,14 @@ export function useGameLauncher(
     } catch (error) {
       fail(error);
     } finally {
-      setCjavaRunning(false);
       setLaunchingId(null);
       setRunningId(null);
       void refreshInstalled();
+      void invoke<string | null>("world_copy_warning")
+        .then((warning) => {
+          if (warning) notify("Не удалось сохранить копию мира", "error", warning);
+        })
+        .catch(() => {});
     }
   }
   async function launch(instance: Instance, togetherSession?: string) {
@@ -85,7 +90,7 @@ export function useGameLauncher(
       profileId: profile,
       version: instance.minecraftVersion,
       loader: instance.loader.loaderType,
-      start: (safe) => launcherApi.launchInstance(instance.id, profile, safe, togetherSession),
+      start: (safe) => launcherApi.launchInstance(instance.id, profile, safe, togetherSession, prism && inGameTheme, theme),
     });
   }
   async function launchVersion(version: string, loader: LoaderType) {
@@ -100,7 +105,7 @@ export function useGameLauncher(
       profileId: profile,
       version,
       loader,
-      start: (safe) => launcherApi.launchVersion(version, loader, profile, safe),
+      start: (safe) => launcherApi.launchVersion(version, loader, profile, safe, prism && inGameTheme, theme),
     });
   }
   async function repair(target: GameTarget, title: string) {
@@ -137,7 +142,6 @@ export function useGameLauncher(
     launchingId,
     runningId,
     launchTitle,
-    cjavaRunning,
     crash,
     setCrash,
     launch,

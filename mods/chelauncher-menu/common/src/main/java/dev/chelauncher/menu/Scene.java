@@ -31,6 +31,7 @@ final class Scene implements AutoCloseable {
                 case "reactor" -> new Camera(.523f, .742f, .237f, 74);
                 case "arcanum" -> new Camera(.909f, .633f, .014f, 78);
                 case "orbit" -> new Camera(.466f, .055f, .974f, 43.7f, true);
+                case "prism" -> new Camera(.5f, .5f, .5f, 1);
                 case "twilight" -> new Camera(.638f, .157f, .793f, 98);
                 case "skyisland" -> new Camera(.466f, .074f, .383f, 83);
                 case "dungeon" -> new Camera(.791f, .606f, .203f, 74);
@@ -57,6 +58,7 @@ final class Scene implements AutoCloseable {
     private final List<Storyboard.Actor> actors = new ArrayList<>();
     private final String backdrop;
     private Stage stage;
+    private PrismMatter matter;
     private TitleArt title;
     private final String heading;
     private int sky;
@@ -66,7 +68,7 @@ final class Scene implements AutoCloseable {
         this.theme = theme;
         camera = Camera.forTheme(theme.id());
         this.board = board;
-        backdrop = "scenes/" + theme.id();
+        backdrop = theme == Themes.PRISM ? PrismLayers.SKY : "scenes/" + theme.id();
         heading = "titles/" + theme.id();
     }
 
@@ -75,6 +77,10 @@ final class Scene implements AutoCloseable {
         Scene scene = new Scene(theme, Storyboard.read());
         try {
             scene.images.put(scene.backdrop, ModResources.image(scene.backdrop));
+            if (theme == Themes.PRISM) {
+                scene.matter = new PrismMatter();
+                for (String layer : PrismLayers.DISK) scene.images.put(layer, ModResources.image(layer));
+            }
             if (ModResources.exists("textures/gui/" + scene.heading + ".png")) {
                 NativeImage logo = ModResources.image(scene.heading);
                 scene.images.put(scene.heading, logo);
@@ -159,6 +165,7 @@ final class Scene implements AutoCloseable {
         float scale = Math.max(width / (float) w, height / (float) h);
         float left = (width - w * scale) * camera.left();
         float top = (height - h * scale) * camera.top(seconds);
+        if (matter != null) PrismLayers.draw(graphics, textures, matter, false, alpha);
         graphics.pose().pushPose();
         graphics.pose().translate(left, top, 0);
         graphics.pose().scale(scale, scale, 1);
@@ -173,7 +180,7 @@ final class Scene implements AutoCloseable {
                 disableStage(error);
             }
         }
-        if (stage == null) {
+        if (stage == null && theme != Themes.PRISM) {
             graphics.blit(textures.get(backdrop), 0, 0, 0, 0, w, h, w, h);
         }
         for (Storyboard.Actor actor : actors) {
@@ -184,6 +191,10 @@ final class Scene implements AutoCloseable {
 
     @Override
     public void close() {
+        if (matter != null) {
+            matter.close();
+            matter = null;
+        }
         if (stage != null) {
             stage.close();
             stage = null;

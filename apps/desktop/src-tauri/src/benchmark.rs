@@ -95,6 +95,7 @@ pub async fn benchmark_worlds(
     state: State<'_, AppState>,
     target: Target,
 ) -> Result<Vec<String>, CommandError> {
+    let _library = state.operations.access()?;
     let dir = target.directory(&state).await?;
     Ok(tokio::task::spawn_blocking(move || worlds(&dir))
         .await

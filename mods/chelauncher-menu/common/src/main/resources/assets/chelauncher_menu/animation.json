@@ -6,6 +6,7 @@
     "spark": [1,1]
   },
   "scenes": {
+    "prism": [],
     "gears": [
       {"sheet": "spray", "loop": 1.75, "at": [801,731,103,0.55]},
       {"sheet": "spray", "loop": 1.75, "at": [1348,796,50,0.41], "offset": 0.76},

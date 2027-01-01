@@ -1,0 +1,32 @@
+.rail .friends-toggle { margin-top:auto; }
+.rail .friends-toggle ~ .transfer-toggle { margin-top:10px; }
+.friends-toggle[data-invited]::after {
+  content:""; position:absolute; left:33px; top:8px;
+  width:8px; height:8px; background:var(--accent); box-shadow:0 0 0 2px var(--ink);
+}
+.friend-face { height:36px;width:36px;flex-shrink:0;box-shadow:0 2px 0 #0005; }
+.friend-entry,.friend-invite,.friend-intro,.friend-add {display:grid;min-width:0;gap:12px;}
+.friend-intro {padding:24px 12%; text-align:center; justify-items:center;line-height:1.55;}
+.friend-intro p { margin:0; }
+.friend-intro svg,.friend-shortcut svg { color:var(--accent); }
+.friend-invite { margin-left:48px; padding:12px; background:color-mix(in srgb,var(--accent) 8%,transparent); }
+.friends-panel small,.friend-toast small { display:block;color:var(--muted); line-height:1.5;overflow-wrap:anywhere; }
+.friend-row { display:flex;align-items:center; gap:12px; min-width:0; flex-wrap:wrap; }
+.friend-row .grow { flex:1 1 152px; min-width:0; overflow-wrap:anywhere;}
+.friend-row .grow i { display:inline-block; width:7px; height:7px; margin-right:6px; background:#9295a0; }
+.friend-row .grow i.here {background:#88db94;}
+.friend-add input { width:100%; min-width:0; }
+.friend-entry+.friend-entry {border-top:1px solid #ffffff0f; padding-top:14px;}
+.friend-shortcut {display:inline-flex; align-items:center; gap:8px; justify-self:start;}
+.friend-toast {
+  position:absolute; bottom:94px; left:12px; max-width:min(390px,calc(100% - 36px));
+  z-index:12; display:flex; gap:14px; align-items:center; background:var(--stone),var(--surface); border:2px solid var(--ink); padding:13px 15px; font-size:14px; line-height:1.35;
+  box-shadow:inset 4px 0 var(--accent),var(--bevel); animation:friend-arrive 150ms ease-out;
+}
+.friend-toast .friend-face { flex:none; }
+.friend-toast button {color:inherit; border:0; text-align:left; background:none; padding:0; overflow-wrap:anywhere;}
+.friend-toast small {color:var(--accent);}
+.friend-toast .icon-button {width:26px;height:26px;box-shadow:none;}
+@keyframes friend-arrive { from {opacity:.75;transform:translateY(4px)} }
+@media(prefers-reduced-motion:reduce){.friend-toast{animation:none;}}
+@media(max-height:520px){.rail .friends-toggle ~ .transfer-toggle,.rail .transfer-toggle ~ .rail-profile {margin-top:4px;}}

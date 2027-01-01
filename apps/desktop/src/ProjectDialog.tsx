@@ -182,7 +182,6 @@ export function ProjectDialog({
     >
       <div
         className="create-modal project-page"
-        data-glass
         role="dialog"
         aria-modal="true"
         aria-labelledby="project-title"
@@ -223,7 +222,7 @@ export function ProjectDialog({
             </div>
           </div>
           <button className="icon-button" aria-label="Закрыть" onClick={onClose}>
-            ✕
+            <Icon name="close" size={18} />
           </button>
         </header>
         <div className="project-body">
@@ -335,7 +334,7 @@ export function ProjectDialog({
                   setShot((shot! + gallery.length - 1) % gallery.length);
                 }}
               >
-                ‹
+                <Icon name="arrow" size={22} />
               </button>
               <button
                 type="button"
@@ -346,7 +345,7 @@ export function ProjectDialog({
                   setShot((shot! + 1) % gallery.length);
                 }}
               >
-                ›
+                <Icon name="arrow" size={22} />
               </button>
             </>
           )}

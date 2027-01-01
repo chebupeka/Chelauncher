@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.5.4", features = [] }
 
 [dependencies]
+fs2 = "0.4.3"
 chelauncher-together = { path = "../../../crates/chelauncher-together" }
 chelauncher-core = { path = "../../../crates/chelauncher-core" }
 chelauncher-content = { path = "../../../crates/chelauncher-content" }
@@ -21,6 +22,8 @@ chelauncher-minecraft = { path = "../../../crates/chelauncher-minecraft" }
 chelauncher-platform = { path = "../../../crates/chelauncher-platform" }
 chelauncher-storage = { path = "../../../crates/chelauncher-storage" }
 base64 = "0.22.1"
+ed25519-dalek = { version = "3.0", default-features = false }
+semver="1.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 reqwest.workspace = true
 url.workspace = true
@@ -39,6 +42,9 @@ tauri-plugin-clipboard-manager = "2.3.3"
 tokio-util.workspace = true
 tokio = { workspace = true, features = ["net"] }
 uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+chelauncher-webview = { path = "../../../crates/chelauncher-webview" }
 
 [dev-dependencies]
 tauri = { version = "2.11.6", features = ["test"] }

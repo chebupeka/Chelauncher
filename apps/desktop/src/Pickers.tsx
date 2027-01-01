@@ -1,5 +1,7 @@
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useAppearance } from "./prism/appearance";
+import { Icon } from "./Icon";
 import type { LoaderType, MinecraftVersion } from "./api";
 
 /* Every choice in the launcher is one of three things: a hotbar for a few options,
@@ -177,22 +179,37 @@ function material(index: number, count: number, deep?: boolean) {
 }
 
 /** Opens the vault: a cross-section of the world where each layer holds a group of options. */
-export function VaultPicker({ layers, value, onChange, label, title, placeholder = "Выбрать", disabled = false, display }: { layers: VaultLayer[]; value: string; onChange: (value: string) => void; label: string; title?: string; placeholder?: string; disabled?: boolean; display?: string }) {
+export function VaultPicker({ layers, value, onChange, label, title, placeholder = "Выбрать", disabled = false,
+  display, filters, onClose }: {
+  layers: VaultLayer[]; value: string; onChange: (value: string) => void; label: string;
+  title?: string; placeholder?: string; disabled?: boolean; display?: string;
+  filters?: ReactNode; onClose?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const selected = layers.flatMap(layer => layer.items).find(item => item.value === value);
+  const { prism } = useAppearance();
+  function close() {
+    setOpen(false);
+    onClose?.();
+  }
   return <>
     <button type="button" className="vault-trigger" disabled={disabled} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
-      <GrassBlock />
+      {!prism && <GrassBlock />}
       <span className="vault-trigger-text"><small>{label}</small><strong>{display ?? selected?.label ?? placeholder}</strong></span>
-      <span className="vault-trigger-pick"><Pickaxe /></span>
+      <span className="vault-trigger-pick">{prism ? <Icon name="chevron" size={14} /> : <Pickaxe />}</span>
     </button>
-    {open && <Vault layers={layers} value={value} title={title ?? label} onClose={() => setOpen(false)} onPick={next => { onChange(next); setOpen(false); }} />}
+    {open && <Vault layers={layers} value={value} title={title ?? label} filters={filters}
+      onClose={close} onPick={next => { onChange(next); close(); }} />}
   </>;
 }
 
-function Vault({ layers, value, title, onClose, onPick }: { layers: VaultLayer[]; value: string; title: string; onClose: () => void; onPick: (value: string) => void }) {
+function Vault({ layers, value, title, filters, onClose, onPick }: {
+  layers: VaultLayer[]; value: string; title: string; filters?: ReactNode;
+  onClose: () => void; onPick: (value: string) => void;
+}) {
   const [query, setQuery] = useState("");
   const [dug, setDug] = useState<string[]>(() => layers.filter(layer => layer.deep && layer.items.some(item => item.value === value)).map(layer => layer.key));
+  const { prism } = useAppearance();
   const search = useRef<HTMLInputElement>(null);
   const text = query.trim().toLocaleLowerCase("ru-RU");
   const visible = useMemo(() => {
@@ -201,11 +218,15 @@ function Vault({ layers, value, title, onClose, onPick }: { layers: VaultLayer[]
       .map(layer => ({ ...layer, depth: layer.chest ? 0 : depth++, items: text ? layer.items.filter(item => `${item.label} ${item.hint ?? ""}`.toLocaleLowerCase("ru-RU").includes(text)) : layer.items }))
       .filter(layer => layer.items.length);
   }, [layers, text]);
-  const first = visible[0]?.items[0];
+  // A matched pack hint must not steal Enter from an exact version search.
+  const exact = filters && text
+    ? visible.flatMap(layer => layer.items).find(item => item.value.toLowerCase() === text)
+    : undefined;
+  const first = exact ?? visible[0]?.items[0];
   const solid = layers.filter(layer => !layer.deep && !layer.chest).length;
 
+  useEffect(() => { search.current?.focus(); }, []);
   useEffect(() => {
-    search.current?.focus();
     function closeOnEscape(event: globalThis.KeyboardEvent) { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }
     window.addEventListener("keydown", closeOnEscape, true);
     return () => window.removeEventListener("keydown", closeOnEscape, true);
@@ -215,9 +236,9 @@ function Vault({ layers, value, title, onClose, onPick }: { layers: VaultLayer[]
   function stratum(layer: typeof visible[number], index: number) {
     const buried = layer.deep && !text && !dug.includes(layer.key);
     return <section key={layer.key} className={`stratum ${layer.chest ? "chest" : material(layer.depth, solid, layer.deep)}`} style={{ animationDelay: `${Math.min(index, 12) * 45}ms` }}>
-      <header>{layer.chest ? <><Chest /><span className="sr-only">{layer.label}</span></> : <span>{layer.label}</span>}<small>{layer.items.length}</small></header>
+      <header>{layer.chest && !prism ? <><Chest /><span className="sr-only">{layer.label}</span></> : <span>{layer.label}</span>}<small>{layer.items.length}</small></header>
       {buried
-        ? <button type="button" className="dig-button" onClick={() => setDug(current => [...current, layer.key])}><Pickaxe />Копать глубже</button>
+        ? <button type="button" className="dig-button" onClick={() => setDug(current => [...current, layer.key])}>{prism ? <><Icon name="chevron" size={16} />Показать версии</> : <><Pickaxe />Копать глубже</>}</button>
         : <div className="ore-vein">{layer.items.map(item => <button type="button" key={item.value} className={`ore-chip ${item.marked ? "mined" : ""}`} aria-pressed={item.value === value} title={item.hint} onClick={() => onPick(item.value)}>{item.label}{item.hint && <small>{item.hint}</small>}</button>)}</div>}
     </section>;
   }
@@ -229,9 +250,10 @@ function Vault({ layers, value, title, onClose, onPick }: { layers: VaultLayer[]
     <div className="vault" role="dialog" aria-modal="true" aria-label={title}>
       <div className="vault-head">
         <h2>{title}</h2>
-        <label className="vault-search"><span aria-hidden="true">⌕</span><input ref={search} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && first) onPick(first.value); }} placeholder="Поиск" aria-label={`Поиск: ${title}`} /></label>
-        <button type="button" className="icon-button" aria-label="Закрыть" onClick={onClose}>✕</button>
+        <label className="vault-search"><Icon name="search" size={16} /><input ref={search} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Enter" && first) onPick(first.value); }} placeholder="Поиск" aria-label={`Поиск: ${title}`} /></label>
+        <button type="button" className="icon-button" aria-label="Закрыть" onClick={onClose}><Icon name="close" size={18} /></button>
       </div>
+      {filters}
       {chests.length > 0 && <div className="vault-surface">{chests.map(stratum)}</div>}
       <div className="vault-sky" aria-hidden="true" />
       <div className="vault-layers">

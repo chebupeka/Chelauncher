@@ -16,11 +16,11 @@
 .curseforge-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .curseforge-filters .vault-trigger, .generator-options .vault-trigger { width: 230px; }
 .catalog-section-title { display: flex; align-items: baseline; justify-content: space-between; gap: 15px; margin: 22px 0 12px; }
-.catalog-section-title h2 { margin: 0; font: 750 16px/1.2 var(--display); }
+.catalog-section-title h2 { margin: 0; font: var(--heading); text-shadow: 0 2px var(--ink); }
 .catalog-section-title span { color: var(--muted); font: 600 11px var(--mono); }
 .catalog-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
-.catalog-card { content-visibility: auto; contain-intrinsic-size: auto 390px; display: flex; flex-direction: column; min-width: 0; transition: transform .15s ease; }
-.catalog-card:hover { transform: translateY(-2px); }
+.catalog-card { content-visibility: auto; contain-intrinsic-size: auto 390px; display: flex; flex-direction: column; min-width: 0; }
+.catalog-card:hover { border-color: var(--selected-line); }
 .catalog-cover { height: 118px; margin: 8px 8px 0; background: var(--slot); box-shadow: var(--recess); }
 .catalog-cover img { width: 100%; height: 100%; object-fit: cover; }
 .curseforge-cover { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; padding: 16px; }
@@ -31,11 +31,11 @@
 .catalog-card h3 { margin: 0 0 6px; overflow: hidden; color: var(--text); font: 750 14px/1.3 var(--display); text-overflow: ellipsis; white-space: nowrap; }
 .catalog-card p { display: -webkit-box; overflow: hidden; min-height: 50px; margin: 0 0 10px; color: var(--muted); font-size: 11px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .card-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: auto; }
-.badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border: 2px solid var(--ink); background: #0f1015cc; color: #cfcdd6; font: 600 10px var(--mono); white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border: 1px solid var(--line); background: #0f1015cc; color: #cfcdd6; font: 600 10px var(--mono); white-space: nowrap; }
 .badge.provider-modrinth { color: #9ff0b8; }
-.catalog-link { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 36px; margin-top: 12px; padding: 6px 10px; border: 2px solid var(--ink); background: var(--raised); box-shadow: inset 0 2px 0 #ffffff1f, inset 0 -3px 0 #00000066; color: var(--text); text-decoration: none; font-size: 12px; font-weight: 700; clip-path: var(--px2); }
+.catalog-link { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 36px; margin-top: 12px; padding: 5px 10px 7px; color: var(--text); text-decoration: none; font-size: 12px; font-weight: 700; }
 .catalog-link:hover:not(:disabled) { background: var(--raised-hi); }
-.mod-add-button:hover:not(:disabled) { background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -3px 0 var(--accent-lo); color: var(--accent-ink); }
+.mod-add-button:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
 .mod-is-installed { opacity: 1 !important; background: #1e3410; box-shadow: inset 0 2px 0 #ffffff14; color: #b6f27b; }
 .mod-version-link { width: 100%; margin-top: 6px; padding: 3px; border: 0; background: transparent; color: var(--muted); font-size: 10px; }
 .mod-version-link:hover:not(:disabled) { color: var(--text); text-decoration: underline; }

@@ -332,7 +332,7 @@ fn embed(
     }
     Ok(())
 }
-fn hashes(path: &Path) -> Result<Hashes> {
+pub(super) fn hashes(path: &Path) -> Result<Hashes> {
     let mut file = File::open(path).map_err(io_error)?;
     let (mut a, mut b) = (Sha1::new(), Sha512::new());
     let mut buf = vec![0u8; 65536];

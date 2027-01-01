@@ -5,6 +5,7 @@
   "chelauncher_menu.switch": "Change theme",
   "chelauncher_menu.switch.help": "Left click for next, right click for previous. Middle click or Home follows the pack’s mods.",
   "chelauncher_menu.theme.auto": "%s (auto)",
+  "chelauncher_menu.theme.prism": "Prism",
   "chelauncher_menu.theme.gears": "Machinery",
   "chelauncher_menu.theme.reactor": "Reactor",
   "chelauncher_menu.theme.arcanum": "Arcanum",

@@ -9,6 +9,7 @@ pub async fn import_mrpack(
     state: State<'_, AppState>,
     optional: bool,
 ) -> Result<Option<InstanceManifest>, CommandError> {
+    let _library = state.operations.access()?;
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Импорт сборки")
         .add_filter("Modrinth", &["mrpack"])
@@ -38,6 +39,7 @@ pub async fn install_modrinth_pack(
     project_id: String,
     file_id: String,
 ) -> Result<InstanceManifest, CommandError> {
+    let _library = state.operations.access()?;
     Ok(state
         .content_installer
         .install_modrinth_pack(&state.modrinth, &project_id, &file_id, true)
@@ -52,6 +54,7 @@ pub async fn export_mrpack(
     settings: bool,
     lookup: ExportLookup,
 ) -> Result<Option<ExportReport>, CommandError> {
+    let _library = state.operations.access()?;
     let instance = state.instances.get(instance_id).await?;
     let name: String = instance
         .display_name

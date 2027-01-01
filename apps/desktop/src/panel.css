@@ -5,19 +5,16 @@
   max-width: 94vw;
   max-height: 94vh;
   overflow: hidden;
-  background: #151820;
+  background: var(--stone), var(--surface);
   border: 2px solid var(--ink);
   color: var(--text);
-  box-shadow:
-    0 22px 74px #0009,
-    inset 0 2px #ffffff18;
+  box-shadow: var(--bevel);
 }
 .tool-panel.wide {
   width: min(960px, 94vw);
 }
 .tool-panel::backdrop {
-  background: #050811b8;
-  backdrop-filter: blur(5px);
+  background: var(--scrim);
 }
 .tool-panel > section {
   max-height: calc(94vh - 5px);
@@ -50,7 +47,8 @@
   letter-spacing: 0.09em;
 }
 .tool-panel > section > header h2 {
-  font-size: 22px;
+  font: var(--heading);
+  text-shadow: 0 2px var(--ink);
   margin: 3px 0 0;
 }
 .tool-panel > section > footer {
@@ -92,8 +90,9 @@
   min-width: 0;
   max-width: 100%;
   min-height: 36px;
-  border: 1px solid var(--rim);
-  background: #0e1016;
+  border: 2px solid var(--ink);
+  background: var(--slot);
+  box-shadow: var(--recess);
   color: var(--text);
   font: inherit;
   padding: 7px 10px;
@@ -117,24 +116,27 @@
   min-width: 0;
 }
 .panel-tabs {
-  gap: 3px;
-  background: #0c0e14;
+  gap: 4px;
+  background: var(--slot);
+  border: 2px solid var(--ink);
+  box-shadow: var(--recess);
   padding: 4px;
 }
 .panel-tabs button,
 .panel-action {
-  background: var(--slot);
-  border: 1px solid var(--rim);
-  padding: 8px 12px;
+  background: var(--raised);
+  border: 2px solid var(--ink);
+  box-shadow: var(--key);
+  padding: 7px 11px 9px;
   color: var(--text);
   font-weight: 600;
   font-size: 13px;
 }
 .panel-tabs button {
   flex: 1;
-  border-color: transparent;
-  color: #c7c9d4;
-  background: transparent;
+  border: 0;
+  color: var(--muted);
+  background: #2a2e3a;
   white-space: nowrap;
 }
 .panel-tabs button:hover:not(:disabled),
@@ -144,8 +146,8 @@
 .panel-tabs button[aria-pressed="true"],
 .panel-action[aria-pressed="true"] {
   color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, #11141c);
-  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--selected);
+  box-shadow: var(--selection);
 }
 .panel-list {
   display: flex;
@@ -157,7 +159,7 @@
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
-  background: #ffffff07;
+  background: #171922;
   min-width: 0;
   text-align: left;
   color: inherit;
@@ -177,7 +179,7 @@ button.panel-item {
 }
 label.panel-item:hover,
 button.panel-item:hover {
-  background: #ffffff0e;
+  background: var(--raised);
 }
 .panel-note {
   padding: 12px 14px;

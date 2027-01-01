@@ -1,18 +1,17 @@
 /* AI pack generator. */
 .generator-form { display: grid; gap: 12px; padding: 18px; }
-.generator-form > label { color: var(--text); font: 750 15px var(--display); }
+.generator-form > label { color: var(--text); font: var(--heading); text-shadow: 0 2px var(--ink); }
 .generator-form textarea { height: auto; min-height: 96px; padding: 12px 14px; resize: vertical; line-height: 1.55; }
-.generator-options { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 4px; }
+.generator-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 4px; }
 .generator-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 6px; }
 .generator-actions .settings-footnote { margin: 0 auto 0 0; }
-.generator-actions .primary-button { background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -3px 0 var(--accent-lo); color: var(--accent-ink); }
 .generator-result { margin-top: 16px; }
 .generator-summary { display: grid; gap: 12px; padding: 18px; }
 .generator-summary label { display: grid; gap: 7px; color: var(--muted); font: 700 10px var(--mono); letter-spacing: .08em; text-transform: uppercase; }
 .generator-summary input { font: 750 16px var(--display); }
 .generator-summary p { margin: 0; color: #d6d4dc; font-size: 12px; line-height: 1.6; }
 .generator-mods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.generator-mod { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 10px; border: 2px solid var(--ink); background: var(--slot); box-shadow: inset 0 1px 0 #ffffff12; color: var(--text); text-align: left; }
+.generator-mod { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); background: var(--slot); box-shadow: inset 0 1px 0 #ffffff12; color: var(--text); text-align: left; }
 .generator-mod:hover:not(:disabled) { background: #2c303b; }
 .generator-mod.excluded { opacity: .45; }
 .generator-mod-icon { display: grid; place-items: center; flex: none; width: 42px; height: 42px; overflow: hidden; background: #0c0d12; box-shadow: var(--recess); color: var(--faint); font: 700 12px var(--mono); }
@@ -25,7 +24,7 @@
 .generator-progress > div { display: flex; justify-content: space-between; gap: 12px; }
 .generator-progress progress { width: 100%; height: 10px; border: 2px solid var(--ink); background: #18240f; appearance: none; }
 .generator-progress progress::-webkit-progress-bar { background: #18240f; }
-.generator-progress progress::-webkit-progress-value { background: linear-gradient(#c3ff6e, var(--xp) 45%, var(--xp-lo)); }
+.generator-progress progress::-webkit-progress-value { background: var(--xp); box-shadow: inset 0 2px #c3ff6e, inset 0 -2px var(--xp-lo); }
 .generator-failed { margin: 10px 0 0; padding-left: 18px; color: #ffcfc6; font-size: 11px; line-height: 1.6; }
 .generator-outcome-actions { display: flex; flex: none; gap: 8px; margin-left: auto; }
 .generator-outcome .generator-progress { margin-top: 12px; }

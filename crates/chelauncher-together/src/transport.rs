@@ -26,6 +26,8 @@ use tokio_rustls::{client::TlsStream as ClientStream, server::TlsStream as Serve
 use tokio_util::sync::CancellationToken;
 
 pub(super) const CLAIM: u8 = 1;
+pub(super) const PREVIEW: u8 = 3;
+pub(super) const MAX_MANIFEST: usize = 512 * 1024;
 const PLAY: u8 = 2;
 const OK: u8 = 0;
 const DENIED: u8 = 1;
@@ -67,24 +69,21 @@ fn rejected() -> io::Error {
 pub(super) struct Gateway {
     pub identity: Identity,
     pub roster: SharedRoster,
-    pub game: String,
-    pub backend: u16,
+    pub room: Arc<crate::Room>,
 }
 
 enum Route {
+    Preview,
     Control(Control),
     Play(Member),
 }
 
-/// LAN grants authorize new TLS sockets. For QUIC, authorization belongs
-/// to the connection itself and no reusable grant crosses the wire.
-pub(super) async fn claim<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+async fn validate_invitation<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     tunnel: &mut S,
     roster: &SharedRoster,
     game: &str,
-    key: Secret,
-    monitor: Option<crate::Monitor>,
-) -> io::Result<Control> {
+    key: &Secret,
+) -> io::Result<String> {
     let len = usize::from(tunnel.read_u8().await?);
     if !(3..=16).contains(&len) {
         return Err(rejected());
@@ -94,7 +93,7 @@ pub(super) async fn claim<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
     let name = std::str::from_utf8(&nickname[..len]).map_err(|_| rejected())?;
     let mut game_id = [0; 32];
     tunnel.read_exact(&mut game_id).await?;
-    if !roster.valid_invite(name, &key) {
+    if !roster.valid_invite(name, key) {
         tunnel.write_u8(DENIED).await?;
         tunnel.flush().await?;
         return Err(rejected());
@@ -108,6 +107,36 @@ pub(super) async fn claim<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
         tunnel.flush().await?;
         return Err(rejected());
     }
+    Ok(name.to_owned())
+}
+
+pub(super) async fn preview<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    socket: &mut S,
+    roster: &SharedRoster,
+    room: &crate::Room,
+    key: &Secret,
+) -> io::Result<()> {
+    validate_invitation(socket, roster, &room.version, key).await?;
+    let data = room.manifest.get().map_or(&[][..], Vec::as_slice);
+    socket.write_u8(OK).await?;
+    socket
+        .write_u32(u32::try_from(data.len()).map_err(|_| rejected())?)
+        .await?;
+    socket.write_all(data).await?;
+    socket.flush().await
+}
+
+/// LAN grants authorize new TLS sockets. For QUIC, authorization belongs
+/// to the connection itself and no reusable grant crosses the wire.
+pub(super) async fn claim<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    tunnel: &mut S,
+    roster: &SharedRoster,
+    game: &str,
+    key: Secret,
+    monitor: Option<crate::Monitor>,
+) -> io::Result<Control> {
+    let player = validate_invitation(tunnel, roster, game, &key).await?;
+    let name = player.as_str();
     let grant = invites::secret().map_err(|_| rejected())?;
     let internet = monitor.is_some();
     let ctrl = if let Some(monitor) = monitor {
@@ -131,7 +160,47 @@ pub(super) async fn redeem<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unp
     nickname: &str,
     game: &str,
 ) -> Result<()> {
-    let mut hello = vec![CLAIM];
+    hello(socket, key, nickname, game, CLAIM).await
+}
+
+pub(super) async fn inspect<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    socket: &mut S,
+    key: Secret,
+    nickname: &str,
+    game: &str,
+) -> Result<Vec<u8>> {
+    hello(socket, key, nickname, game, PREVIEW).await?;
+    let len = socket.read_u32().await.map_err(|_| lost())? as usize;
+    if len > MAX_MANIFEST {
+        return Err(problem("Неверный размер списка модов."));
+    }
+    let mut data = vec![0; len];
+    socket.read_exact(&mut data).await.map_err(|_| lost())?;
+    Ok(data)
+}
+
+pub(super) async fn inspect_lan(
+    peer: Peer,
+    key: Secret,
+    nickname: &str,
+    game: &str,
+) -> Result<Vec<u8>> {
+    timeout(WAIT, async {
+        let mut connection = peer.connect().await?;
+        inspect(&mut connection, key, nickname, game).await
+    })
+    .await
+    .map_err(|_| problem("Хозяин не отвечает. Проверьте, что оба компьютера в одной сети."))?
+}
+
+async fn hello<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    socket: &mut S,
+    key: Secret,
+    nickname: &str,
+    game: &str,
+    command: u8,
+) -> Result<()> {
+    let mut hello = vec![command];
     hello.extend(key);
     hello.push(u8::try_from(nickname.len()).map_err(|_| lost())?);
     hello.extend(nickname.as_bytes());
@@ -166,7 +235,13 @@ impl Gateway {
         let mut key = [0; 24];
         tunnel.read_exact(&mut key).await?;
         let route = match command {
-            CLAIM => Route::Control(claim(&mut tunnel, &self.roster, &self.game, key, None).await?),
+            PREVIEW => {
+                preview(&mut tunnel, &self.roster, &self.room, &key).await?;
+                Route::Preview
+            }
+            CLAIM => Route::Control(
+                claim(&mut tunnel, &self.roster, &self.room.version, key, None).await?,
+            ),
             PLAY => {
                 let member = self.roster.authorize(&key).ok_or_else(rejected)?;
                 tunnel.write_u8(OK).await?;
@@ -181,6 +256,7 @@ impl Gateway {
     pub async fn handle(self: Arc<Self>, stream: TcpStream) -> io::Result<()> {
         let (mut tunnel, route) = timeout(WAIT, self.request(stream)).await??;
         match route {
+            Route::Preview => tunnel.shutdown().await,
             Route::Control(owner) => {
                 // A TLS disconnect or missing heartbeat revokes all game sockets.
                 loop {
@@ -199,7 +275,7 @@ impl Gateway {
             Route::Play(member) => tokio::select! {
                 biased;
                 ()=member.cancel.cancelled()=>Ok(()),
-                result=game::forward(tunnel,self.backend,&member.name)=>result,
+                result=game::forward(tunnel,&self.room,&member.name)=>result,
             },
         }
     }
@@ -254,8 +330,9 @@ impl Remote {
     }
 }
 
-pub(super) async fn heartbeat(mut socket: Connection) -> Result<()> {
+pub(super) async fn heartbeat(mut socket: Connection, meter: &crate::Monitor) -> Result<()> {
     loop {
+        let sent = std::time::Instant::now();
         socket.write_u8(1).await.map_err(|_| lost())?;
         socket.flush().await.map_err(|_| lost())?;
         if timeout(WAIT, socket.read_u8())
@@ -266,6 +343,7 @@ pub(super) async fn heartbeat(mut socket: Connection) -> Result<()> {
         {
             return Err(lost());
         }
+        meter.measure(sent.elapsed());
         // While idle detect a closed/revoked connection immediately.
         tokio::select! {
             _=socket.read_u8()=>return Err(lost()),

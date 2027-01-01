@@ -17,8 +17,8 @@ export const seasonNames: Record<Season, string> = {
 };
 
 export function readAtmospherePreference() {
-  try { return localStorage.getItem("chelauncher.atmosphere") !== "off"; }
-  catch { return true; }
+  try { return localStorage.getItem("chelauncher.atmosphere") === "on"; }
+  catch { return false; }
 }
 
 function listenForVisibility(update: () => void) {

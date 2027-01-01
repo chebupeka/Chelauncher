@@ -22,7 +22,7 @@ export function DeleteDialog({ instance, onClose, onDeleted }: { instance: Insta
   }
 
   return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <div className="create-modal delete-dialog" data-glass role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-hint">
+    <div className="create-modal delete-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-hint">
       <div className="modal-head"><div><span className="modal-kicker">{loaderName(instance.loader.loaderType).toLocaleUpperCase("ru-RU")} {instance.minecraftVersion}</span><h2 id="delete-title">Удалить «{instance.displayName}»?</h2></div><button className="icon-button" aria-label="Закрыть" disabled={busy} onClick={onClose}><Icon name="close" size={20} /></button></div>
       <p id="delete-hint" className="delete-hint"><Icon name="trash" size={18} />Миры, моды и настройки удалятся навсегда</p>
       {error && <div className="curseforge-error" role="alert">{error}</div>}

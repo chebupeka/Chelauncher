@@ -2,10 +2,11 @@
 .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .settings-card { position: relative; padding: 22px; }
 .settings-icon { display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 16px; background: var(--slot); box-shadow: var(--recess); color: var(--accent); }
-.settings-card h2 { margin: 0 0 6px; font: 750 18px/1.25 var(--display); }
-.memory-value { margin: 12px 0 14px; color: var(--text); font: 800 52px/1 var(--mono); letter-spacing: -.04em; }
+.settings-card h2 { margin: 0 0 6px; font: var(--heading); text-shadow: 0 2px var(--ink); }
+.memory-value { margin: 12px 0 14px; color: var(--text); font: 50px/1 var(--pixel); text-shadow: 0 3px var(--ink); }
 .memory-value span { color: var(--muted); font: 600 13px "Segoe UI", sans-serif; letter-spacing: 0; }
-.settings-save { margin-top: 6px; }
+.settings-card:has(> .settings-save) { display: flex; flex-direction: column; }
+.settings-save { margin-top: auto; align-self: flex-start; }
 .vanilla-settings { grid-column: 1 / -1; min-width: 0; }
 .vanilla-heading, .vanilla-result-title { display: flex; align-items: center; gap: 14px; }
 .vanilla-heading .settings-icon { flex: none; margin: 0; }
@@ -13,7 +14,7 @@
 .vanilla-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 5px; margin: 16px 0 10px; background: var(--slot); box-shadow: var(--recess); }
 .vanilla-modes button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 6px 2px; background: transparent; border: 0; font: 700 13px/1.3 var(--display); color: var(--muted); }
 .vanilla-modes button:hover { color: var(--text); background: #ffffff0c; }
-.vanilla-modes button[aria-pressed="true"] { color: var(--ink); background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -3px 0 var(--accent-lo); }
+.vanilla-modes button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent); box-shadow: var(--accent-key); }
 .vanilla-description { color: var(--text); font-size: 12px; line-height: 1.55; margin: 0; }
 .vanilla-settings .settings-switch-row { margin: 16px 0 8px; }
 .vanilla-settings .settings-switch-row .settings-footnote { margin-top: 2px; }
@@ -39,16 +40,16 @@
 .vanilla-table td:nth-child(3) { color: var(--accent); }
 .retry-vanilla { align-self: flex-start; margin: 6px 0; }
 .settings-switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0; color: var(--text); font-size: 12px; }
-.toggle-switch { position: relative; flex: none; width: 50px; height: 28px; margin-left: auto; padding: 0; border: 2px solid var(--ink); background: var(--slot); box-shadow: inset 2px 2px 0 #0000008a, inset -1px -1px 0 #ffffff14; clip-path: var(--px2); }
-.toggle-switch span { position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; background: #8a8996; box-shadow: inset 0 2px 0 #ffffff40, inset 0 -2px 0 #00000059; transition: transform .16s ease, background .16s ease, box-shadow .16s ease; }
+.toggle-switch { position: relative; flex: none; width: 50px; height: 28px; margin-left: auto; padding: 0; }
+.toggle-switch span { position: absolute; top: 3px; left: 3px; box-shadow: var(--key); width: 18px; height: 18px; background: #8a8996; transition: transform .1s steps(4); }
 .toggle-switch[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 22%, var(--slot)); }
-.toggle-switch[aria-checked="true"] span { background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -2px 0 var(--accent-lo), 0 0 10px var(--accent); transform: translateX(22px); }
+.toggle-switch[aria-checked="true"] span { background: var(--accent); box-shadow: inset 2px 2px var(--accent-hi), inset -2px -3px var(--accent-lo); transform: translateX(22px); }
 .atmosphere-settings { display: flex; align-items: center; gap: 18px; grid-column: 1 / -1; }
 .atmosphere-settings .settings-icon { flex: none; margin: 0; }
-.atmosphere-settings h2 { margin: 0; font-size: 16px; }
+.atmosphere-settings h2 { margin: 0; }
 .window-size { display: flex; align-items: flex-end; gap: 10px; margin-top: 14px; color: var(--muted); }
 .window-size label, .advanced-options { display: grid; gap: 6px; font: 700 10px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 .window-size span { padding-bottom: 11px; }
-.advanced-options { margin-bottom: 8px; color: var(--muted); }
+.advanced-options { margin-bottom: 18px; color: var(--muted); }
 .advanced-options summary { cursor: pointer; }
 .advanced-options[open] summary { margin-bottom: 4px; }

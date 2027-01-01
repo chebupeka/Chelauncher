@@ -7,6 +7,7 @@
   "client": [
     "AbstractButtonMixin",
     "ExtraButtonMixin",
+    "LoadingOverlayMixin",
     "TitleScreenMixin"
   ],
   "injectors": {

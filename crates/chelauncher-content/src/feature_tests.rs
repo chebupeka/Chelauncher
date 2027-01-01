@@ -445,3 +445,182 @@ async fn local_instance_export_import() {
         plan.issues.len()
     );
 }
+
+struct Published(Vec<u8>);
+#[async_trait]
+impl DownloadManager for Published {
+    async fn download(&self, request: &DownloadRequest, _: CancellationToken) -> Result<PathBuf> {
+        assert_eq!(
+            request.url.as_str(),
+            "https://cdn.modrinth.com/data/project/versions/version/missing.jar"
+        );
+        assert!(request.headers.is_empty());
+        tokio::fs::write(&request.destination, &self.0)
+            .await
+            .unwrap();
+        Ok(request.destination.clone())
+    }
+}
+
+#[tokio::test]
+async fn room_copy_reuses_exact_jars_and_only_publishes_verified_files() {
+    use sha1::Digest as _;
+    use sha2::Digest as _;
+    let (temp, store, installer) = fixture(vec![], false).await;
+    let pack = seed_instance();
+    store.create_atomic(&pack).await.unwrap();
+    let game = temp.path().join("instances/Test/minecraft");
+    let mods = game.join("mods");
+    let host = temp.path().join("host");
+    for dir in [&mods, &host] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let shared = zip_archive(&[(
+        "fabric.mod.json",
+        br#"{"schemaVersion":1,"id":"base","version":"2.0.0"}"#,
+    )]);
+    let missing=zip_archive(&[("fabric.mod.json",br#"{"schemaVersion":1,"id":"more","name":"More","version":"1.0.0","depends":{"base":"*","minecraft":">=1.20"}}"#)]);
+    let server = zip_archive(&[(
+        "fabric.mod.json",
+        br#"{"schemaVersion":1,"id":"private","version":"1","environment":"server"}"#,
+    )]);
+    let client = zip_archive(&[(
+        "fabric.mod.json",
+        br#"{"schemaVersion":1,"id":"hud","version":"1","environment":"client"}"#,
+    )]);
+    for (name, data) in [
+        ("base.jar", &shared),
+        ("missing.jar", &missing),
+        ("private.jar", &server),
+        ("hud.jar", &client),
+    ] {
+        std::fs::write(host.join(name), data).unwrap();
+    }
+    std::fs::write(mods.join("renamed.jar"), &shared).unwrap();
+    std::fs::write(mods.join("my.jar"), &client).unwrap();
+    std::fs::write(game.join("options.txt"), "custom").unwrap();
+    let files = crate::room_inventory(&host, &host, &pack).unwrap();
+    assert_eq!(files.len(), 2);
+    let needed = crate::room_missing(&mods, &files).unwrap();
+    assert_eq!(needed.len(), 1);
+    let sha1 = hex::encode(sha1::Sha1::digest(&missing));
+    let sha512 = hex::encode(sha2::Sha512::digest(&missing));
+    assert_eq!(needed[0].sha512, sha512);
+    let versions = serde_json::json!({(sha512.clone()):{
+        "id":"version","project_id":"project",
+        "files":[{"url":"https://cdn.modrinth.com/data/project/versions/version/missing.jar","primary":true,
+            "filename":"missing.jar","size":missing.len(),"hashes":{"sha1":sha1,"sha512":sha512}}]
+    }});
+    let (api, _) =
+        crate::test_support::mock_api(HashMap::from([("/mr/version_files".to_owned(), versions)]));
+    let provider = api.modrinth();
+    let bad = installer.with_downloads(Arc::new(Published(vec![0; missing.len()])));
+    assert!(
+        bad.install_room_copy(&provider, None, &pack, files.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read_dir(temp.path().join("instances"))
+            .unwrap()
+            .count(),
+        1
+    );
+    let good = installer.with_downloads(Arc::new(Published(missing)));
+    let copy = good
+        .install_room_copy(&provider, None, &pack, files.clone())
+        .await
+        .unwrap();
+    let destination = temp
+        .path()
+        .join("instances")
+        .join(&copy.directory_name)
+        .join("minecraft");
+    assert_ne!(copy.id, pack.id);
+    assert_eq!(copy.managed_mods.len(), 2);
+    assert!(
+        copy.managed_mods
+            .iter()
+            .any(|m| m.modrinth_project_id.as_deref() == Some("project"))
+    );
+    assert!(!destination.join("options.txt").exists());
+    assert!(
+        crate::room_missing(&destination.join("mods"), &files)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(std::fs::read(mods.join("renamed.jar")).unwrap(), shared);
+    assert_eq!(std::fs::read(mods.join("my.jar")).unwrap(), client);
+    assert_eq!(std::fs::read_dir(mods).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn room_includes_only_required_client_libraries_and_checks_versions() {
+    let (temp, store, installer) = fixture(vec![], false).await;
+    let mut pack = seed_instance();
+    pack.loader.loader_type = chelauncher_domain::instance::LoaderType::Forge;
+    pack.loader.version = Some("47.4.0".into());
+    pack.minecraft_version = "1.20.1".into();
+    store.create_atomic(&pack).await.unwrap();
+    let mods = temp.path().join("instances/Test/minecraft/mods");
+    let server = temp.path().join("host");
+    for folder in [&mods, &server] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let archive = |id: &str, version: &str, deps: &str| {
+        let meta =
+            format!("[[mods]]\nmodId='{id}'\ndisplayName='{id}'\nversion='{version}'\n{deps}");
+        zip_archive(&[("META-INF/mods.toml", meta.as_bytes())])
+    };
+    let both = archive(
+        "worldtool",
+        "1.0",
+        r"
+[[dependencies.worldtool]]
+modId='embeddium'
+mandatory=true
+versionRange='[2.0,)'
+side='CLIENT'
+[[dependencies.worldtool]]
+modId='modmenu'
+mandatory=false
+side='CLIENT'
+",
+    );
+    let newer = archive("embeddium", "2.1", "");
+    let old = archive("embeddium", "1.0", "");
+    std::fs::write(server.join("world.jar"), &both).unwrap();
+    std::fs::write(mods.join("world.jar"), &both).unwrap();
+    std::fs::write(mods.join("menu.jar"), archive("modmenu", "3.0", "")).unwrap();
+    std::fs::write(mods.join("old.jar.disabled"), &old).unwrap();
+    let (api, _) = crate::test_support::mock_api(HashMap::new());
+    let provider = api.modrinth();
+    let inventory = || crate::room_inventory(&server, &mods, &pack).unwrap();
+    let missing = inventory();
+    assert_eq!(missing.len(), 1);
+    assert!(
+        installer
+            .install_room_copy(&provider, None, &pack, missing)
+            .await
+            .is_err()
+    );
+    std::fs::write(mods.join("client.jar"), &old).unwrap();
+    assert!(
+        installer
+            .install_room_copy(&provider, None, &pack, inventory())
+            .await
+            .is_err()
+    );
+    std::fs::write(mods.join("client.jar"), &newer).unwrap();
+    let selected = inventory();
+    assert_eq!(
+        selected.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        ["worldtool", "embeddium"]
+    );
+    let copy = installer
+        .install_room_copy(&provider, None, &pack, selected)
+        .await
+        .unwrap();
+    assert_eq!(copy.managed_mods.len(), 2);
+    assert!(mods.join("menu.jar").is_file());
+}

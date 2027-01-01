@@ -220,7 +220,7 @@ export function CurseForgeCatalog(props: CatalogProps) {
         ) : (
           <>
             {isAsset(kind) && (
-              <section className="mod-target" data-glass>
+              <section className="mod-target">
                 {assetTargets.length > 0 && (
                   <Hotbar
                     label="Куда установить"
@@ -264,20 +264,8 @@ export function CurseForgeCatalog(props: CatalogProps) {
                 </p>
               ))}
             <form className="catalog-filters" onSubmit={search}>
-              <label className="catalog-search" data-glass>
-                <svg
-                  width="17"
-                  height="17"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.7"
-                  strokeLinecap="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="10.5" cy="10.5" r="6.5" />
-                  <path d="m16 16 5 5" />
-                </svg>
+              <label className="catalog-search">
+                <Icon name="search" size={16} />
                 <input
                   aria-label="Поиск по каталогу"
                   value={text}

@@ -20,6 +20,7 @@ export function useOnline() {
     let timer = 0;
     let latest = 0;
     async function check() {
+      if (document.hidden) return;
       const run = ++latest;
       window.clearTimeout(timer);
       let reachable = navigator.onLine;
@@ -36,7 +37,13 @@ export function useOnline() {
       timer = window.setTimeout(() => void check(), offlineRecheckMs);
     }
     // The launcher hides while the game runs; coming back is a good moment to look again.
-    function shown() { if (!document.hidden) void check(); }
+    function shown() {
+      if (!document.hidden) void check();
+      else {
+        ++latest;
+        window.clearTimeout(timer);
+      }
+    }
     const recheck = () => void check();
     window.addEventListener("offline", lost);
     window.addEventListener("online", recheck);

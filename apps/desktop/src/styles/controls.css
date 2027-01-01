@@ -1,29 +1,62 @@
-/* Buttons: stone blocks with a pressable bottom edge. */
-.play-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-width: 176px; height: 52px; padding: 0 26px; overflow: hidden; border: 2px solid var(--ink); background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -5px 0 var(--accent-lo); color: var(--accent-ink); font: 800 16px/1 var(--display); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; clip-path: var(--px2); }
-.play-button::after { content: ""; position: absolute; inset: 0; background: linear-gradient(110deg, transparent 35%, #ffffff59 48%, transparent 61%) 150% 0 / 250% 100% no-repeat; pointer-events: none; }
-.play-button:hover:not(:disabled) { filter: brightness(1.07) saturate(1.05); }
-.play-button:hover:not(:disabled)::after { animation: sheen .9s ease; }
-.play-button:active:not(:disabled) { box-shadow: inset 0 3px 0 var(--accent-lo), inset 0 -1px 0 var(--accent-lo); transform: translateY(2px); }
-@keyframes sheen { from { background-position: 150% 0; } to { background-position: -100% 0; } }
-.primary-button, .secondary-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 15px; border: 2px solid var(--ink); color: var(--text); font-size: 12px; font-weight: 650; white-space: nowrap; text-decoration: none; clip-path: var(--px2); }
-.primary-button { background: var(--raised); box-shadow: inset 0 2px 0 #ffffff1f, inset 0 -3px 0 #00000066; }
-.primary-button:hover:not(:disabled) { background: var(--raised-hi); }
-.secondary-button { background: #ffffff0a; box-shadow: inset 0 0 0 1px #ffffff12; }
-.secondary-button:hover:not(:disabled) { background: #ffffff17; }
-.primary-button:active:not(:disabled), .secondary-button:active:not(:disabled) { transform: translateY(1px); box-shadow: inset 0 2px 0 #00000059; }
-.modal-actions .primary-button, .settings-save, .switcher-new .primary-button { background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -3px 0 var(--accent-lo); color: var(--accent-ink); font-weight: 750; }
-.modal-actions .primary-button:hover:not(:disabled), .settings-save:hover:not(:disabled), .switcher-new .primary-button:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
+/* A uniform edge and a mechanical press for normal, compact and icon actions. */
+.play-button, .primary-button, .secondary-button, .danger-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 40px; padding: 0 15px 2px; gap: 8px;
+  border: 2px solid var(--ink); background: var(--raised); box-shadow: var(--key);
+  color: var(--text); font: 650 13px/1.2 var(--sans); text-shadow: 0 1px var(--ink);
+  white-space: nowrap; text-decoration: none;
+}
+.secondary-button { background: #2b303c; }
+.primary-button:hover:enabled, .secondary-button:hover:enabled { background: var(--raised-hi); }
+.play-button {
+  position: relative; gap: 10px; min-width: 176px; height: 52px; padding: 0 22px 4px;
+  overflow: hidden; font: 20px/1 var(--pixel); letter-spacing: 2px; text-transform: uppercase;
+}
+.play-button, .card-launch, .modal-actions .primary-button, .primary-button.settings-save,
+.switcher-new .primary-button, .project-install-row .primary-button, .generator-actions .primary-button {
+  background: var(--accent); box-shadow: var(--accent-key); color: var(--accent-ink);
+  text-shadow: none;
+}
+:is(.play-button, .card-launch, .settings-save, .modal-actions .primary-button,
+     .switcher-new .primary-button, .project-install-row .primary-button, .generator-actions .primary-button):hover:enabled {
+  background: var(--accent); filter: brightness(1.09);
+}
 .primary-button.boost-on { color: var(--accent-hi); }
-.primary-button.boost-on svg { color: var(--accent); filter: drop-shadow(0 0 5px var(--accent)); }
-.play-button:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -7px; }
-.primary-button:focus-visible, .secondary-button:focus-visible, .window-controls button:focus-visible, .vault-trigger:focus-visible, .quick-profile-button:focus-visible, .choice-tile:focus-visible, .toggle-switch:focus-visible { outline-offset: -6px; }
+.primary-button.boost-on svg { color: var(--accent); }
+:is(.play-button, .primary-button, .secondary-button, .danger-button, .catalog-link,
+    .card-launch, .quick-profile-button, .quick-options-button, .vault-trigger, .tool-slot,
+    .window-controls button, .icon-button, .panel-action, .manage-links button, .account-switch):enabled:active {
+  box-shadow: var(--pressed); translate: 0 2px;
+}
+:is(.primary-button, .secondary-button, .window-controls button, .vault-trigger, .quick-profile-button,
+    .quick-options-button, .choice-tile, .toggle-switch, .hotbar-slot, .tool-slot):focus-visible {
+  outline-offset: -5px;
+}
+:is(.play-button, .card-launch, .modal-actions .primary-button, .settings-save, .switcher-new .primary-button,
+    .project-install-row .primary-button, .generator-actions .primary-button):focus-visible {
+  outline-color: var(--accent-ink); outline-offset: -6px;
+}
 .tool-slot { width: 46px; height: 46px; }
 .icon-button { width: 32px; height: 32px; }
+.icon-button, .tool-slot, .card-mods, .card-pin, .catalog-link, .account-switch, .manage-links button {
+  background: var(--raised); border: 2px solid var(--ink); box-shadow: var(--key);
+}
+.icon-button:hover:enabled, .tool-slot:hover:enabled, .card-mods:hover:enabled { background: var(--raised-hi); }
 
-/* Shared surfaces: a translucent slab over the world. */
-.hud, .settings-card, .catalog-card, .mod-target, .catalog-notice, .generator-form, .generator-summary, .account-card, .account-stage, .launch-progress, .toast, .create-modal, .vault { border: 2px solid var(--ink); background: var(--slab); box-shadow: var(--bevel); backdrop-filter: blur(16px) saturate(1.1); clip-path: var(--px2); }
+/* Framed surfaces and the wells cut into them. */
+.library-toolbar, .hud, .settings-card, .catalog-card, .mod-target, .catalog-notice,
+.generator-form, .generator-summary, .account-card, .account-stage, .launch-progress,
+.toast, .create-modal, .vault, .hud-tray, .context-menu, .startup-pill, .empty-results {
+  border: 2px solid var(--ink); background: var(--stone), var(--surface); box-shadow: var(--bevel);
+}
+.library-search, .catalog-search, .vault-search, .view-toggle, .hotbar, .vanilla-modes,
+.create-form input, .window-size input, .advanced-options input, .generator-form textarea,
+.generator-summary input, .switcher-new input, .ram-bar, .toggle-switch {
+  background: var(--slot); border: 2px solid var(--ink); box-shadow: var(--recess);
+}
 .settings-footnote { display: block; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
-.curseforge-error { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0; padding: 12px 14px; border: 2px solid #2a0905; background: #4a1913e6; box-shadow: inset 0 2px 0 #ffffff1a; color: #ffd4cc; font-size: 12px; line-height: 1.55; clip-path: var(--px2); }
+.curseforge-error { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 12px 0; padding: 12px 14px; border: 2px solid #290b09; background: #481f1d; box-shadow: var(--bevel); color: #ffd4cc; font-size: 12px; line-height: 1.55; }
 .curseforge-error .catalog-link { width: auto; margin: 0 0 0 auto; }
-.empty-results { display: grid; justify-items: center; gap: 9px; padding: 40px 20px; border: 2px dashed #ffffff1f; color: var(--muted); text-align: center; font-size: 12px; }
-.empty-results strong { color: var(--text); font-size: 14px; font-weight: 600; }
+.empty-results { display: grid; justify-items: center; gap: 9px; padding: 28px 20px; color: var(--muted); text-align: center; font-size: 13px; }
+.empty-results > svg { color: var(--accent); filter: drop-shadow(0 2px var(--ink)); }
+.empty-results strong { color: var(--text); font: var(--heading); text-shadow: 0 2px var(--ink); }

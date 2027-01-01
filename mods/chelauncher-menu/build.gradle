@@ -50,6 +50,26 @@ subprojects {
     }
 
     processResources {
+        from(rootProject.file("../../apps/desktop/src/assets/prism")) {
+            include "disk-?.bin"
+            into "assets/chelauncher_menu/models"
+        }
+        from(rootProject.file("../../apps/desktop/src/assets/prism/radiance.png")) {
+            into "assets/chelauncher_menu/textures/gui/motion"
+        }
+        from(rootProject.file("../../apps/desktop/src/prism/emission.glsl")) {
+            into "assets/chelauncher_menu/materials"
+        }
+        from(rootProject.file("../../apps/desktop/src-tauri/assets/prism")) {
+            include "menu.png", "menu_a.png", "menu_b.png"
+            into "assets/chelauncher_menu/textures/gui/scenes"
+            rename { name -> name.replace("menu", "prism") }
+        }
+        from(rootProject.file("../../apps/desktop/src-tauri/assets/prism")) {
+            include "crown.png", "crown_a.png", "crown_b.png", "shore.png", "shore_a.png", "shore_b.png", "moon.png", "moon_a.png", "moon_b.png"
+            into "assets/chelauncher_menu/textures/gui/motion"
+            rename { name -> "prism_" + name }
+        }
         exclude "assets/chelauncher_menu/textures/gui/theme/**"
         inputs.property "version", project.version
         filesMatching(["fabric.mod.json", "META-INF/mods.toml"]) {

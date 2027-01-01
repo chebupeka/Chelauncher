@@ -14,8 +14,9 @@ pub use dependency::ProviderDependencyResolver;
 pub use generator::{GeneratedModpack, ModpackGenerator, ModpackRequest};
 pub use install::{
     AssetRequest, BOOST_EXTRAS, BOOST_MODS, BoostMod, BoostOptions, BoostReport,
-    CurseForgeInstaller, ExportReport, ModPreview, ModUpdateReport, RenderEngine, ServerMod,
-    ServerPlan, UpdateChoice, UpdatePreview, ensure_menu_mod, render_engines, server_plan,
+    CurseForgeInstaller, ExportReport, ModPreview, ModUpdateReport, RenderEngine, RoomMod,
+    ServerMod, ServerPlan, UpdateChoice, UpdatePreview, ensure_menu_mod, render_engines,
+    room_inventory, room_missing, server_plan, validate_room,
 };
 pub use modrinth::ModrinthProvider;
 pub use openrouter::{AiModel, OpenRouterClient};

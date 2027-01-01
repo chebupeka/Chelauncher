@@ -12,3 +12,6 @@
 @import "./styles/splash.css";
 @import "./styles/responsive.css";
 @import "./styles/menus.css";
+
+@import "./styles/library-controls.css";
+@import "./styles/personalize.css";

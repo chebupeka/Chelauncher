@@ -1,3 +1,4 @@
+import { WorldCopies } from "./WorldCopies";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { launcherApi, loaderName, readError, type Instance, type Profile } from "./api";
@@ -13,11 +14,24 @@ import {
   type RoomMode,
   type Status,
 } from "./together/RoomAccess";
+import { ConnectionHelp, RoomMods, type RoomPlan } from "./together/RoomMods";
 import "./together.css";
 
 export function useTogether() {
   const [server, setServer] = useState<Status>();
-  const [dialog, open] = useState<Instance>();
+  const [dialog, setDialog] = useState<Instance>();
+  const [ticket, setTicket] = useState<string>();
+  const [revision, newDialog] = useState(0);
+  const owner = useRef("");
+  const open = (pack: Instance, invitation?: string) => {
+    setTicket(invitation);
+    newDialog((n) => n + 1);
+    setDialog(pack);
+  };
+  const close = () => {
+    setDialog(undefined);
+    setTicket(undefined);
+  };
   const sequence = useRef(0);
   const refresh = useCallback(async () => {
     const revision = ++sequence.current;
@@ -25,15 +39,32 @@ export function useTogether() {
     if (next && revision === sequence.current) setServer(next);
   }, []);
   useEffect(() => {
-    const read = () => void refresh().catch(() => {});
+    const read = () => {
+      if (!document.hidden) void refresh().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", read);
     read();
     const timer = dialog || server?.active ? setInterval(read, dialog ? 1000 : 4000) : undefined;
     return () => {
+      document.removeEventListener("visibilitychange", read);
       clearInterval(timer);
       sequence.current++;
     };
   }, [dialog, server?.active, refresh]);
-  return { dialog, open, close: () => open(undefined), server, refresh };
+  return {
+    dialog,
+    open,
+    selectCopy: (pack: Instance) => {
+      setTicket(undefined);
+      setDialog(pack);
+    },
+    close,
+    server,
+    refresh,
+    ticket,
+    revision,
+    owner,
+  };
 }
 type Controller = ReturnType<typeof useTogether>;
 export function TogetherShortcut({ control, instances }: { control: Controller; instances: Instance[] }) {
@@ -42,7 +73,7 @@ export function TogetherShortcut({ control, instances }: { control: Controller; 
   return server?.active && pack ? (
     <button className="together-indicator" title={server.phase} onClick={() => control.open(pack)}>
       <i className={server.ready ? "connected" : ""} />
-      Together · {pack.displayName}
+      {pack.displayName.startsWith("Together · ") ? pack.displayName : "Together · " + pack.displayName}
     </button>
   ) : null;
 }
@@ -55,16 +86,45 @@ type Props = {
   launching: boolean;
   play: (pack: Instance, sessionId: string) => void;
   pickProfile: () => void;
+  onInstalled: (instance: Instance) => void;
+  friends: () => void;
+  invited: boolean;
 };
 
-export function Together({ control, pack, profile, launching, play, pickProfile }: Props) {
+export function Together({
+  control,
+  pack,
+  profile,
+  launching,
+  play,
+  pickProfile,
+  onInstalled,
+  friends,
+  invited,
+}: Props) {
   const { server, close } = control;
   const current = server?.instanceId === pack.id ? server : undefined;
   const active = !!server?.active;
   const [page, setPage] = useState<Page>(() =>
-    current?.active ? (current.role === "guest" ? "join" : current.mode) : "offline",
+    current?.active
+      ? current.role === "guest"
+        ? "join"
+        : current.mode
+      : control.ticket !== undefined
+        ? "join"
+        : "offline",
   );
-  const [code, setCode] = useState("");
+  const [copies, setCopies] = useState(false);
+  const [code, changeCode] = useState(control.ticket ?? "");
+  const [preview, setPreview] = useState<RoomPlan>();
+  const [bypass, allowBypass] = useState(false);
+  const [step, stage] = useState("");
+  function setCode(value: string) {
+    setError("");
+    setPreview(undefined);
+    allowBypass(false);
+    changeCode(value);
+  }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const form = useHostForm(pack, !active && page !== "join");
@@ -92,24 +152,66 @@ export function Together({ control, pack, profile, launching, play, pickProfile 
     setError("");
     setPage(next);
   }
-  function connect() {
-    if (!profile || !canJoin) return;
+  function connect(how: "check" | "direct" | "sync" = "check") {
+    if (!profile || !canJoin || launching) return;
     void action(async () => {
-      await invoke("join_together", { instanceId: pack.id, profileId: profile.profileId, code: code.trim() });
-      setCode("");
+      const args = { instanceId: pack.id, profileId: profile.profileId, code: code.trim() };
+      let target = pack;
+      let owner = preview?.owner ?? "";
+      try {
+        if (how === "check") {
+          stage("Сверяем моды…");
+          try {
+            const info = await invoke<RoomPlan>("together_inspect", args);
+            owner = info.owner;
+            if (info.names.length) {
+              setPreview(info);
+              return;
+            }
+          } catch (e) {
+            allowBypass(!/У хозяина |Код уже |для другого ника/.test(readError(e)));
+            throw e;
+          }
+        }
+        if (how === "sync" && preview) {
+          stage("Готовим сборку…");
+          setPreview(undefined);
+          target = await invoke<Instance>("together_sync", {
+            id: preview.id,
+            instanceId: pack.id,
+            profileId: profile.profileId,
+          });
+          onInstalled(target);
+        }
+        stage("Входим…");
+        await invoke("join_together", { ...args, instanceId: target.id });
+        control.owner.current = owner;
+        setCode("");
+        if (target.id !== pack.id) control.selectCopy(target);
+      } finally {
+        stage("");
+      }
     });
   }
   const folderMode = active ? current?.mode : page;
   const folder =
     folderMode && folderMode !== "join" && !(active && isGuest) ? (
-      <button
-        className="secondary-button"
-        disabled={busy}
-        onClick={() => void action(() => invoke("together_folder", { instanceId: pack.id, mode: folderMode }))}
-      >
-        <Icon name="folder" size={16} />
-        Папка сервера
-      </button>
+      <>
+        {!active && (
+          <button className="secondary-button" disabled={busy} onClick={() => setCopies(true)}>
+            <Icon name="layers" size={16} />
+            Мир и копии
+          </button>
+        )}
+        <button
+          className="secondary-button"
+          disabled={busy}
+          onClick={() => void action(() => invoke("together_folder", { instanceId: pack.id, mode: folderMode }))}
+        >
+          <Icon name="folder" size={16} />
+          Папка сервера
+        </button>
+      </>
     ) : null;
   const footer = active ? (
     current ? (
@@ -142,10 +244,35 @@ export function Together({ control, pack, profile, launching, play, pickProfile 
       </>
     ) : null
   ) : page === "join" ? (
-    <button className="primary-button room-primary" disabled={!canJoin || busy} onClick={connect}>
-      Подключиться
-      <Icon name="arrow" size={16} />
-    </button>
+    preview ? (
+      <>
+        <button className="room-link" disabled={busy} onClick={() => setPreview(undefined)}>
+          Назад
+        </button>
+        <button className="secondary-button" disabled={busy || launching} onClick={() => connect("direct")}>
+          Войти без изменений
+        </button>
+        <button className="primary-button room-primary" disabled={busy || launching} onClick={() => connect("sync")}>
+          Установить в копию
+        </button>
+      </>
+    ) : (
+      <>
+        {bypass && (
+          <button className="room-link" disabled={busy || launching} onClick={() => connect("direct")}>
+            Войти без сверки
+          </button>
+        )}
+        <button
+          className="primary-button room-primary"
+          disabled={!canJoin || busy || launching}
+          onClick={() => connect()}
+        >
+          {step || (launching ? "Игра запущена" : "Подключиться")}
+          <Icon name="arrow" size={16} />
+        </button>
+      </>
+    )
   ) : (
     <>
       <div className="room-eula">
@@ -184,7 +311,20 @@ export function Together({ control, pack, profile, launching, play, pickProfile 
       className="together"
       footer={footer}
     >
+      {copies && page !== "join" && (
+        <WorldCopies packs={[pack]} initialId={pack.id} room={page} close={() => setCopies(false)} />
+      )}
+      {profile && ((active && current?.mode === "offline" && !isGuest && current.ready) || invited) && (
+        <button className="room-link friend-shortcut" disabled={busy} onClick={friends}>
+          <Icon name="friends" size={17} />
+          {invited ? "Новое приглашение" : "Друзья"}
+        </button>
+      )}
       <ErrorNote message={error} />
+      {error && page === "join" && !active && (
+        <ConnectionHelp message={error} internet={code.trim().startsWith("CT2-")} />
+      )}
+
       {active ? (
         current ? (
           <RoomLive
@@ -212,19 +352,26 @@ export function Together({ control, pack, profile, launching, play, pickProfile 
             }}
             disabled={busy}
           />
-          {current && current.sessionId && (isGuest ? page === "join" : page === current.mode) && (
-            <LastResult status={current} />
-          )}
+          {!error &&
+            !preview &&
+            !code &&
+            current &&
+            current.sessionId &&
+            (isGuest ? page === "join" : page === current.mode) && <LastResult status={current} />}
           {page === "join" ? (
-            <JoinByCode
-              profile={profile}
-              code={code}
-              setCode={setCode}
-              action={action}
-              busy={busy}
-              pickProfile={pickProfile}
-              connect={connect}
-            />
+            preview ? (
+              <RoomMods plan={preview} />
+            ) : (
+              <JoinByCode
+                profile={profile}
+                code={code}
+                setCode={setCode}
+                action={action}
+                busy={busy}
+                pickProfile={pickProfile}
+                connect={connect}
+              />
+            )
           ) : (
             <HostForm
               setMode={choose}

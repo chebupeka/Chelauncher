@@ -45,7 +45,7 @@ pub fn properties(mode: Mode, address: Ipv4Addr, port: u16, players: u8) -> Resu
         }
     };
     Ok(format!(
-        "server-ip={address}\nserver-port={port}\nmax-players={players}\nlevel-name=world\n{identity}\nenable-rcon=false\nenable-query=false\nmanagement-server-enabled=false\nmotd=Chelauncher Together\nview-distance=8\nsimulation-distance=6\n"
+        "server-ip={address}\nserver-port={port}\nmax-players={players}\nlevel-name=world\n{identity}\nenable-rcon=false\nenable-query=false\nmanagement-server-enabled=false\nmotd=Chelauncher Together\n"
     ))
 }
 pub fn configure(dir: &Path, properties: &str, accepted: bool) -> Result<()> {

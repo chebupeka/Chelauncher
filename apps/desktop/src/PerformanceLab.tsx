@@ -27,11 +27,12 @@ import {
   type VideoState,
 } from "./tuning";
 import { PerformanceHistory } from "./PerformanceHistory";
+import { LiveTuning } from "./LiveTuning";
 import { Benchmark } from "./Benchmark";
 import "./performance.css";
 
 export type LabTarget = { id?: string; version: string; loader: LoaderType };
-type Tab = "recommend" | "runtime" | "bench" | "history";
+type Tab = "live" | "recommend" | "runtime" | "bench" | "history";
 const gb = (n: number) => (n / 1024).toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " ГБ";
 const deviceFallback: Hardware = {
   cpu: "Не определён",
@@ -89,6 +90,7 @@ export function PerformanceLab({
   const { options, changes } = videoProposal(advice.values, video?.current ?? {});
   const tabs: [Tab, string][] = [
     ["recommend", "Оптимизатор"],
+    ["live", "В игре"],
     ["bench", "Тест FPS"],
     ["history", "История"],
   ];
@@ -320,6 +322,15 @@ export function PerformanceLab({
           )}
           <ErrorNote message={error} />
         </>
+      )}
+      {tab === "live" && (
+        <LiveTuning
+          target={target}
+          goal={goal}
+          runs={runs.filter((r) => r.key === key)}
+          busy={busy}
+          setBusy={setBusy}
+        />
       )}
       {tab === "runtime" && pack && (
         <RuntimePanel pack={pack} suggested={advice.memory} busy={busy} setBusy={setBusy} changed={changed} />

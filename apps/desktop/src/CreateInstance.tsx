@@ -122,7 +122,7 @@ export function CreateInstance({
         if (event.target === event.currentTarget && !createBusy) close();
       }}
     >
-      <div className="create-modal" data-glass role="dialog" aria-modal="true" aria-labelledby="create-title">
+      <div className="create-modal" role="dialog" aria-modal="true" aria-labelledby="create-title">
         <div className="modal-head">
           <div>
             <h2 id="create-title">Создать сборку</h2>

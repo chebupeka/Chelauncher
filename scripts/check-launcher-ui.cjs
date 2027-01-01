@@ -7,7 +7,9 @@ const { chromium } = require("playwright");
 const { serveDist } = require("./check-mods-ui.cjs");
 const output = path.join(__dirname, "../artifacts/ui-checks");
 
-function mockLauncher({ empty = false, noProfile = false, versionFailure = false, generator = false } = {}) {
+function mockLauncher({ empty = false, noProfile = false, versionFailure = false, generator = false, prism = false } = {}) {
+  // This suite exercises the original dock. check-prism-ui covers the default appearance.
+  if (!prism) localStorage.setItem("chelauncher.prism.v1", '{"prism":false}');
   const profile = { profileId: "profile", nickname: "Alex", skinModel: "CLASSIC" };
   const makeInstance = (id, displayName, minecraftVersion, loaderType = "FABRIC") => ({
     id, displayName, minecraftVersion, loader: { loaderType, version: loaderType === "FABRIC" ? "0.16.0" : null }, state: "READY", managedMods: [], updatedAt: new Date(0).toISOString(),
@@ -263,9 +265,11 @@ async function main() {
     await ai.getByText(/os error 112/).waitFor();
     await ai.close();
     const version = page.locator(".hud .vault-trigger");
+    const options = page.locator(".quick-options-button");
     const loader = name => page.locator(".quick-loaders").getByRole("radio", { name, exact: true });
     const quick = page.locator(".hud .play-button");
     const pick = async (engine, value) => {
+      await options.click();
       await loader(engine).click();
       await version.click();
       const vault = page.locator(".vault");
@@ -278,6 +282,7 @@ async function main() {
       ["Fabric",["1.21.1","1.20.1"]],["Forge",["1.20.1"]],["NeoForge",["1.21.1"]],["Quilt",["1.21.1","1.20.1"]],
       ["Vanilla",["1.21.1","1.20.1","1.12.2","24w14a","b1.7.3","a1.2.6"]]
     ]) {
+      await options.click();
       await loader(name).click();
       await version.click();
       const vault = page.locator(".vault");
@@ -288,29 +293,39 @@ async function main() {
     }
     await page.screenshot({ path: path.join(output, "quick-play.png") });
     await pick("Forge","1.20.1");
-    await page.locator(".hud .tool-slot").filter({hasText:"Проверить и починить файлы"}).click();
+    await options.click();
+    await page.locator(".hud .tool-slot").filter({hasText:"Починить файлы"}).click();
     await page.getByText("Forge 1.20.1: скачано заново 3 МБ", { exact: true }).waitFor();
     assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.find(call => call.command === "repair_game"))).args, { instanceId: null, minecraftVersion: "1.20.1", loaderType: "FORGE", profileId: "profile" });
     await pick("Vanilla","b1.7.3");
     await quick.click();
     await page.waitForFunction(() => window.launcherTest.calls.some(call => call.command === "launch_version"));
-    assert.equal(await page.getByRole("button", { name: "Запуск…", exact: true }).isDisabled(), true);
-    const progress = page.getByRole("status", { name: "Подготовка игры" });
+    await quick.getByText("Загрузка 25%", {exact:true}).waitFor();
+    assert.equal(await quick.locator("[role=progressbar]").getAttribute("aria-valuenow"), "25");
+    await quick.click();
+    const progress = page.locator(".launch-details");
     await progress.getByText("Загрузка Minecraft").waitFor();
-    await progress.getByText("25%", {exact:true}).waitFor();
-    assert.equal(await progress.getByRole("button", { name: "Отмена" }).isEnabled(), true, "Preparation can be cancelled");
+    assert.equal(await progress.getByRole("button", { name: "Отменить запуск" }).isEnabled(), true, "Preparation can be cancelled");
     await page.screenshot({ path: path.join(output, "launch-progress.png") });
     await progress.waitFor({state:"hidden"});
     assert.equal(await page.getByText(/игра завершена/).count(), 0);
     const quickCalls = await page.evaluate(() => window.launcherTest.calls);
     assert.equal(quickCalls.some(call => call.command === "create_instance"), false, "Quick launch must not create an instance");
-    assert.deepEqual(quickCalls.find(call => call.command === "launch_version").args, { minecraftVersion: "b1.7.3", loaderType: "VANILLA", profileId: "profile", withoutOptimizations:false });
+    // Theme selection survives switching off the Minecraft resource pack.
+    // A clean classic profile still sends the default drawing and prism=false.
+    assert.deepEqual(quickCalls.find(call => call.command === "launch_version").args, {
+      minecraftVersion: "b1.7.3", loaderType: "VANILLA", profileId: "profile",
+      withoutOptimizations: false, prism: false, prismTheme: "C",
+    });
     await pick("Fabric","1.21.1");
     await page.getByRole("button", { name: "Играть", exact: true }).last().click();
     await page.waitForFunction(()=>window.launcherTest.calls.filter(c=>c.command==="launch_version").length===2);
-    await page.waitForFunction(()=>!document.querySelector(".play-button")?.disabled);
+    await page.locator(".play-button:not(.play-busy):enabled").waitFor();
     assert.equal(await page.getByText(/игра завершена/).count(), 0);
-    assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "launch_version"))).at(-1).args, { minecraftVersion: "1.21.1", loaderType: "FABRIC", profileId: "profile", withoutOptimizations:false });
+    assert.deepEqual((await page.evaluate(() => window.launcherTest.calls.filter(call => call.command === "launch_version"))).at(-1).args, {
+      minecraftVersion: "1.21.1", loaderType: "FABRIC", profileId: "profile",
+      withoutOptimizations: false, prism: false, prismTheme: "C",
+    });
     await pick("Vanilla","b1.7.3");
     await page.reload();
     await version.getByText("b1.7.3",{exact:true}).waitFor();
@@ -339,6 +354,7 @@ async function main() {
     assert.match(await toast.innerText(),/Sodium, Lithium/);
     assert.match(await toast.innerText(),/Voxy/);
     await toast.getByText("Подробнее").click();
+    await options.click();
     const boosted=page.locator(".hud .boost-tool[data-enabled=true]");
     await boosted.waitFor();
     assert.deepEqual(await page.evaluate(() => window.launcherTest.boosts[0]), { engine:"AUTO", extras:["dynamic-fps"] });
@@ -416,4 +432,5 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { mockLauncher };
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

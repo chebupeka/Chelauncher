@@ -1,0 +1,19 @@
+.manage-settings { grid-column:1/-1; }
+.manage-settings h2 { margin-bottom:15px; }
+.manage-links { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:8px; }
+.manage-links button { display:flex; align-items:center; gap:12px; padding:12px 12px 14px; font:650 14px var(--sans); color:var(--text); }
+.manage-links button:hover { color:var(--accent); background:var(--raised-hi); }
+.manage-links svg:first-child { color:var(--accent); }
+.manage-links svg:last-child { margin-left:auto; transform:rotate(-90deg); }
+.copies .panel-item { flex-wrap:wrap; gap:12px; }
+.copies .panel-item>.grow { flex:1 1 176px; }
+.copies .panel-row { flex-wrap:wrap; }
+.copies .panel-row .secondary-button { padding:0 10px; }
+
+.disk-breakdown {display:grid; grid-template-columns: minmax(0,1fr) auto; align-items:center; gap:12px; font-size:14px; padding:8px 0;}
+.disk-breakdown strong {text-align:right;font-variant-numeric:tabular-nums;}
+.disk-panel progress {width:100%;accent-color:var(--accent);}
+.disk-panel .panel-item {flex-wrap:wrap;}
+.disk-panel .panel-item .grow {flex:1;min-width:170px;}
+
+.copies .panel-item>.panel-row { flex:0 1 auto; }

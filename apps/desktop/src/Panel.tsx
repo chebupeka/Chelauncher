@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Icon } from "./Icon";
+import { TransferAccess } from "./TransferAccess";
 import { playerProblem } from "./playerProblem";
 import "./panel.css";
 
@@ -36,6 +37,7 @@ export function Panel({
       aria-modal="true"
       aria-label={title}
       onCancel={(e) => {
+        e.stopPropagation();
         e.preventDefault();
         if (!busy) close();
       }}
@@ -49,6 +51,7 @@ export function Panel({
             {kicker && <small>{kicker}</small>}
             <h2>{title}</h2>
           </div>
+          {busy && <TransferAccess />}
           <button className="icon-button" disabled={busy} onClick={close} aria-label="Закрыть">
             <Icon name="close" size={18} />
           </button>

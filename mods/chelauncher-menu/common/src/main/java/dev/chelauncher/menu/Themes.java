@@ -3,10 +3,12 @@ package dev.chelauncher.menu;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 
 public final class Themes {
     public static final String AUTO = "auto";
-    public static final List<Theme> ALL = List.of(
+    public static final Theme PRISM = new Theme("prism", 0xFFF9E5, List.of());
+    private static final List<Theme> CLASSIC = List.of(
         new Theme("gears", 0xFFD579,
             List.of("create", "immersiveengineering", "createaddition", "steampowered")),
         new Theme("reactor", 0x76F8FF,
@@ -21,6 +23,9 @@ public final class Themes {
         new Theme("wasteland", 0xFF9973, List.of("toughasnails", "spore", "sculkhorde")),
         new Theme("farm", 0xFFE078, List.of("farmersdelight", "croptopia", "pamhc2crops")));
 
+    public static final List<Theme> ALL = Boolean.getBoolean("chelauncher.menu.prism")
+        ? Stream.concat(CLASSIC.stream(), Stream.of(PRISM)).toList() : CLASSIC;
+
     private Themes() {}
 
     public static Optional<Theme> byId(String id) {
@@ -33,6 +38,7 @@ public final class Themes {
     }
 
     static Theme detect(Predicate<String> loaded) {
+        if (ALL.contains(PRISM)) return PRISM;
         Theme best = ALL.get(0);
         long bestCount = 0;
         for (Theme theme : ALL) {

@@ -21,14 +21,13 @@
   --mod-edge: #ffffff19;
   --mod-secondary: #b6bdcc;
   --mod-positive: #a7e779;
-  --mod-outline: inset 0 1px 0 #ffffff0f, inset 0 -2px 0 #05060b66;
 }
 .mod-workspace { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .mod-header {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px 24px;
-  padding: 13px 15px 11px; border: 2px solid var(--ink);
-  background: linear-gradient(104deg, color-mix(in srgb, var(--accent) 7%, transparent), transparent 40%), #151820f7;
-  box-shadow: var(--mod-outline);
+  padding: 12px 14px 10px; border: 2px solid var(--ink);
+  background: var(--stone), var(--surface);
+  box-shadow: var(--bevel);
 }
 .mod-context, .mod-actions, .mod-local-filters, .mod-tabs, .mod-pills, .mod-layout {
   display: flex; align-items: center; min-width: 0; gap: 10px;
@@ -48,7 +47,7 @@
 .mod-target-picker { flex: 1; min-height: 42px; }
 .mod-target-picker > span:not(.block-icon) { display: grid; gap: 2px; min-width: 0; }
 .mod-target-picker strong, .mod-target-picker small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mod-target-picker strong { font: 750 17px/1.2 var(--display); }
+.mod-target-picker strong { font: var(--heading); text-shadow: 0 2px var(--ink); }
 .mod-target-picker small { color: var(--mod-secondary); font: 500 11px/1.4 var(--mono); }
 .mod-target-picker > svg, .mod-sort > svg { color: var(--muted); }
 .mod-target-picker:hover strong, .mod-sort:hover { color: var(--accent); }
@@ -56,20 +55,20 @@
   position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; font: 500 14px var(--sans);
 }
 .mod-target-picker:focus-within, .mod-sort:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
-.mod-tabs, .mod-layout { flex: none; gap: 2px; padding: 3px; background: #0c0e14; border: 1px solid #ffffff0c; }
+.mod-tabs, .mod-layout { flex: none; gap: 2px; padding: 3px; background: var(--slot); border: 2px solid var(--ink); box-shadow: var(--recess); }
 .mod-tabs { margin-left: auto; }
 .mod-workspace .mod-tabs button { gap: 8px; height: 36px; padding: 0 15px; font-size: 13px; font-weight: 650; }
 .mod-tabs button span { color: inherit; background: #00000024; padding: 2px 5px; font: 650 11px var(--mono); }
 .mod-workspace .mod-tabs button[aria-pressed="true"], .mod-workspace .mod-tabs button[aria-pressed="true"]:hover:not(:disabled) {
-  color: var(--accent-ink); background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -3px 0 var(--accent-lo);
+  color: var(--accent); background: var(--selected); box-shadow: var(--selection);
 }
 .mod-actions .secondary-button, .mod-actions .primary-button { min-height: 42px; gap: 8px; font-size: 12px; white-space: nowrap; }
 .mod-actions .mod-search-button { min-width: 90px; }
 .mod-search {
   flex: 1; display: flex; align-items: center; gap: 10px; height: 42px; min-width: 0; padding: 0 8px 0 12px;
-  border: 1px solid #3b414f; background: #0e1016; color: var(--muted); box-shadow: inset 0 2px 0 #0005;
+  border: 2px solid var(--ink); background: var(--slot); box-shadow: var(--recess); color: var(--muted);
 }
-.mod-search:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); color: var(--accent); }
+.mod-search:focus-within { border-color: var(--accent); color: var(--accent); }
 .mod-search input { width: 100%; min-width: 0; outline: 0; padding: 0; border: 0; background: transparent; color: var(--text); font-size: 13px; }
 .mod-search input::placeholder { color: #9fa4b2; text-overflow: ellipsis; }
 .mod-search kbd { color: #969bab; background: #ffffff07; border: 1px solid var(--mod-edge); padding: 3px 5px; white-space: nowrap; font: 500 10px var(--mono); }
@@ -80,13 +79,13 @@
 }
 .mod-pills button span { color: #979fad; font: 600 11px var(--mono); }
 .mod-workspace .mod-pills button[aria-pressed="true"], .mod-workspace .mod-layout button[aria-pressed="true"] {
-  color: var(--accent-hi); background: color-mix(in srgb, var(--accent) 13%, #171a22); box-shadow: inset 0 -2px 0 var(--accent);
+  color: var(--accent); background: var(--selected); box-shadow: var(--selection);
 }
 .mod-pills button[aria-pressed="true"] span { color: var(--accent); }
 .mod-sort { gap: 6px; flex: none; height: 30px; color: var(--mod-secondary); font-size: 12px; font-weight: 600; }
 .mod-layout { padding: 2px; gap: 0; }
 .mod-workspace .mod-layout button { width: 33px; height: 27px; }
-.mod-info { padding: 9px 14px; background: #161922ee; color: var(--accent-hi); font-size: 13px; }
+.mod-info { margin-top: 6px; padding: 9px 14px; background: #161922ee; color: var(--accent-hi); font-size: 13px; }
 .mod-info button { border: 0; color: var(--accent); background: none; text-decoration: underline; }
 .mod-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; margin-top: 10px; padding: 1px 4px 8px 1px; }
 .mod-scroll .catalog-section-title { margin: 4px 0 12px; }
@@ -96,8 +95,7 @@
 .mod-empty strong { font: 700 17px var(--display); }
 .mod-shelf, .mod-market { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(290px, 100%), 1fr)); gap: 10px; }
 .mod-tile, .mod-result {
-  display: flex; position: relative; min-width: 0; border: 1px solid #07080d; background: var(--mod-surface);
-  box-shadow: var(--mod-outline), 0 2px 0 #05070a44; transition: background .14s, border-color .14s;
+  display: flex; position: relative; min-width: 0; border: 2px solid var(--ink); background: var(--stone), var(--mod-surface); box-shadow: var(--bevel);
 }
 .mod-tile:hover, .mod-result:hover { background: #222733; border-color: #747d90; }
 .mod-tile:focus-within, .mod-result:focus-within { border-color: var(--accent); }
@@ -135,9 +133,9 @@
 .mod-tile-actions { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding-right: 12px; }
 .mod-switch {
   display: flex; align-items: center; width: 34px; height: 20px; flex: none; border: 1px solid #555c6e;
-  padding: 2px; background: #101217; box-shadow: inset 0 2px 0 #0004;
+  padding: 2px; background: var(--slot); box-shadow: var(--recess);
 }
-.mod-switch span { display: block; width: 14px; height: 14px; background: #a0a6b0; box-shadow: inset 0 2px 0 #ffffff55, inset 0 -2px 0 #0003; transition: transform .14s; }
+.mod-switch span { display: block; width: 14px; height: 14px; background: #a0a6b0; box-shadow: var(--key); transition: transform .1s steps(3); }
 .mod-switch[aria-checked="true"] { border-color: #6a9c49; background: #304626; }
 .mod-switch[aria-checked="true"] span { transform: translateX(14px); background: var(--mod-positive); }
 .mod-switch:hover:not(:disabled) { filter: brightness(1.25); }
@@ -170,11 +168,11 @@
 .mod-result .mod-versions { background: #ffffff09; border: 1px solid var(--mod-edge); height: 34px; width: 34px; }
 .mod-install {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; min-width: 116px;
-  padding: 0 11px; font-size: 12px; font-weight: 700; border: 1px solid var(--ink);
-  color: var(--accent-ink); background: var(--accent); box-shadow: inset 0 2px 0 var(--accent-hi), inset 0 -3px 0 var(--accent-lo);
+  padding: 0 10px 3px; font-size: 12px; font-weight: 700; border: 2px solid var(--ink);
+  color: var(--accent-ink); background: var(--accent); box-shadow: var(--accent-key);
 }
 .mod-install:hover:not(:disabled) { filter: brightness(1.09); }
-.mod-install:active:not(:disabled) { transform: translateY(1px); }
+.mod-install:active:not(:disabled) { transform: translateY(1px); box-shadow: var(--pressed); }
 .mod-result[data-state="added"] .mod-install, .project-install-row .primary-button.mod-is-installed {
   border-color: #8ed76542; background: #273923; box-shadow: none; color: #bbed90; cursor: default; opacity: 1;
 }
@@ -183,15 +181,15 @@
 
 /* Details are navigable in both directions along the dependency list. */
 .mod-inspector {
-  width: min(515px, 90vw); max-height: 88vh; padding: 0; border: 2px solid #06070b; overflow: hidden;
-  background: var(--mod-surface); color: var(--text); box-shadow: 0 22px 80px #0009, inset 0 2px 0 var(--accent);
+  width: min(515px, 90vw); max-height: 88vh; padding: 0; border: 2px solid var(--ink); overflow: hidden;
+  background: var(--stone), var(--surface); color: var(--text); box-shadow: var(--bevel);
 }
-.mod-inspector::backdrop { background: #070910aa; backdrop-filter: blur(5px); }
+.mod-inspector::backdrop { background: var(--scrim); }
 .mod-inspector > div { max-height: calc(88vh - 4px); display: flex; flex-direction: column; }
 .mod-inspector header, .mod-inspector footer { flex: none; display: flex; align-items: center; gap: 14px; padding: 18px 20px; }
 .mod-inspector header { margin-top: 2px; border-bottom: 1px solid var(--mod-edge); background: #ffffff04; }
 .mod-inspector header > div { flex: 1; min-width: 0; }
-.mod-inspector h2 { margin: 0 0 4px; font: 750 20px/1.25 var(--display); overflow-wrap: anywhere; }
+.mod-inspector h2 { margin: 0 0 4px; font: var(--heading); text-shadow: 0 2px var(--ink); overflow-wrap: anywhere; }
 .mod-inspector header .icon-button { align-self: flex-start; }
 .mod-inspector-body { overflow: auto; min-height: 0; padding: 18px 20px; }
 .mod-inspector-state { display: flex; justify-content: space-between; font-size: 14px; }

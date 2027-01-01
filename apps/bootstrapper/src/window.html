@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>Chelauncher</title>
+  <style>
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    :root { color-scheme: dark; font: 14px "Segoe UI", sans-serif; background: #030303; color: #f8f6f1 }
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; user-select: none; overflow: hidden; border: 1px solid #343333 }
+    header, section, footer { display: flex; align-items: center }
+    header { height: 46px; padding-left: 17px; gap: 8px; z-index: 1 }
+    header strong { font-size: 15px; letter-spacing: -.3px; flex: 1 }
+    button { color: inherit; background: transparent; padding: 0; border: 0; font: inherit; cursor: pointer }
+    header button { width: 44px; height: 42px; margin: -4px 0 0 -8px; color: #d3d0ce }
+    button:hover { color: white; background: #211f23 }
+    button:focus-visible { outline: 2px solid #ffdc93; outline-offset: -3px }
+    #close:hover { background: #b12c36 }
+    .sky { position: relative; flex: 1; pointer-events: none; min-height: 0 }
+    .sky svg { position: absolute; inset: -20px 0 -24px; width: 100%; height: calc(100% + 44px) }
+    .current { fill: none; stroke-dasharray: 4 96; stroke: #fff9eb; stroke-width: 4; opacity: .8; animation: flow 4.5s linear infinite }
+    .current.rear { animation-duration: 6s; animation-delay: -2s; stroke: #c4f6ff }
+    main { padding: 12px 36px 34px; position: relative; font-variant-numeric: tabular-nums }
+    section, footer { justify-content: space-between }
+    section { font-size: 20px; font-weight: 650; letter-spacing: -.45px }
+    #percent { color: #fff3da; font-size: 18px }
+    footer { color: #bdbab9; font-size: 13px; font-weight: 500; min-height: 18px }
+    #track { height: 3px; background: #363537; margin: 19px 0 15px }
+    #fill { position: relative; background: #f6f2e8; width: 0; height: 100%; transition: width 110ms linear }
+    #fill::before { content: ""; position: absolute; inset: 0 0 0 auto; width: min(94px, 100%);
+      background: linear-gradient(90deg, transparent, #ff8863 24%, #ffdb7b 42%, #67e9e9 59%, #a493ff 77%, #f8bfef 91%, white) }
+    #fill svg { position: absolute; right: -11px; top: -9.5px }
+    [data-step="checking"] #track { overflow: hidden }
+    [data-step="checking"] #fill { width: 32% !important; background: linear-gradient(90deg,transparent,#bcafff,#fff3be,transparent);
+      transition: none; animation: search 1.65s ease-in-out infinite }
+    [data-step="checking"] #fill::before, [data-step="checking"] #fill svg { display: none }
+    [data-step="error"] main { padding-bottom: 27px }
+    #error { margin: 8px 0 16px; max-width: 410px; line-height: 1.45; color: #d5d2cd; text-wrap: pretty }
+    #retry { display: flex; align-items: center; gap: 9px; padding: 9px 16px; background: #f8f4eb; color: #0a0909; font-weight: 650 }
+    #retry:hover { background: #ffe6ae }
+    #retry:focus-visible { outline-color: black }
+    @keyframes search { from { transform: translateX(-101%) } to { transform: translateX(314%) } }
+    @keyframes flow { to { stroke-dashoffset: -100 } }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important } .current { display: none } }
+  </style>
+</head>
+<body data-step="checking">
+  <header>
+    <svg width="23" height="23" viewBox="0 0 40 40" aria-hidden="true">
+      <path fill="#f3f1e8" fill-rule="evenodd" d="M20 0L38 33 2 35Z M20 10L30 29 10 30Z"/>
+      <path fill="#ff6871" d="M0 21L18 19 40 13 40 16 19 22Z"/>
+      <path fill="#ffe790" d="M19 22L40 17V20L20 24Z"/>
+      <path fill="#58e3dd" d="M19 24L40 21V24L20 26Z"/>
+    </svg>
+    <strong>Chelauncher</strong>
+    <button id="minimize" aria-label="Свернуть" title="Свернуть">
+      <svg width="12" height="12" aria-hidden="true"><path stroke="currentColor" d="M1 7.5h10"/></svg>
+    </button>
+    <button id="close" aria-label="Отменить и закрыть" title="Отменить и закрыть">
+      <svg width="12" height="12" aria-hidden="true"><path stroke="currentColor" d="M1 1l10 10M1 11L11 1"/></svg>
+    </button>
+  </header>
+  <div class="sky" aria-hidden="true">
+    <svg viewBox="0 0 1672 941" fill="#fff6e2">
+      <image id="orbit" href="data:image/png;base64,__ORBIT__" width="1672" height="941"/>
+      <path class="current rear" pathLength="100" d="M1314 368C1413 107 897 154 630 416"/>
+      <path class="current" pathLength="100" d="M95 330C241 513 566 639 789 637C1031 635 1142 565 1354 667"/>
+      <path id="star" d="M324 196Q325 220 348 221Q325 222 324 246Q323 222 300 221Q323 220 324 196"/>
+      <use href="#star" transform="translate(1299 326) scale(.65)"/>
+      <use href="#star" transform="translate(242 662) scale(.51)"/>
+      <use href="#star" transform="translate(1060 665) scale(.39)"/>
+    </svg>
+  </div>
+  <main>
+    <section>
+      <span id="status" role="status">Проверяем версию</span>
+      <span id="percent"></span>
+    </section>
+    <div id="track" role="progressbar" aria-labelledby="status" aria-valuemin="0" aria-valuemax="100">
+      <div id="fill"><svg width="22" height="22" aria-hidden="true">
+        <path fill="#fff6df" d="M11 0Q12 10 22 11Q12 12 11 22Q10 12 0 11Q10 10 11 0"/>
+      </svg></div>
+    </div>
+    <footer><span id="version"></span><span id="bytes"></span></footer>
+    <p id="error" role="alert" hidden></p>
+    <button id="retry" hidden>
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        <path d="M3 9a7 7 0 1 1 1 5M3 3v6h6"/>
+      </svg>Повторить
+    </button>
+  </main>
+  <script>
+    const get = id => document.getElementById(id);
+    const send = command => window.ipc.postMessage(command);
+    const amount = new Intl.NumberFormat("ru-RU", {minimumFractionDigits: 1, maximumFractionDigits: 1});
+    const mb = size => amount.format(size / 1048576);
+    const titles = {
+      checking: "Проверяем версию", download: "Загрузка установщика",
+      verifying: "Проверяем файл", installing: "Открываем установщик", error: "Установка приостановлена"
+    };
+    document.querySelector("header").onmousedown = e => {
+      if (e.button === 0 && !e.target.closest("button")) send("drag");
+    };
+    for (const id of ["retry", "minimize", "close"]) get(id).onclick = () => send(id);
+    document.onkeydown = e => { if (e.key === "Escape") send("close") };
+    window.render = ({step, done, total, version, message}) => {
+      const failed = step === "error";
+      document.body.dataset.step = step;
+      if (get("status").textContent !== titles[step]) get("status").textContent = titles[step];
+      get("track").hidden = document.querySelector("footer").hidden = failed;
+      get("error").hidden = get("retry").hidden = !failed;
+      get("error").textContent = message || "";
+      if (failed) get("retry").focus();
+      const downloading = step === "download";
+      const percent = downloading ? Math.floor(done * 100 / total) : 100;
+      get("percent").textContent = downloading ? percent + " %" : "";
+      get("fill").style.width = (step === "checking" ? 0 : downloading ? done * 100 / total : 100) + "%";
+      if (step === "checking") {
+        get("track").removeAttribute("aria-valuenow");
+        get("version").textContent = "GitHub Releases";
+      } else {
+        get("track").setAttribute("aria-valuenow", percent);
+        if (downloading) get("version").textContent = "Chelauncher " + version;
+      }
+      get("bytes").textContent = downloading ? mb(done) + " / " + mb(total) + " МБ" : step === "verifying" ? "SHA-256" : "";
+    };
+    window.selfCheck = () => {
+      if (get("track").getAttribute("aria-valuenow") === "75" && get("percent").textContent === "75 %" &&
+          get("retry").hidden && get("orbit").getBoundingClientRect().width > 0) send("checked");
+    };
+    window.render({step: "checking"});
+    window.onload = () => send("ready");
+  </script>
+</body>
+</html>

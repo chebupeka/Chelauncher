@@ -1,0 +1,186 @@
+{
+  "tool": "image_gen (built-in)",
+  "paths": "relative to the project root",
+  "references": {
+    "disk": "User reference · flat illustrated turquoise quasar and cloud banks",
+    "lens": "User reference · luminous prismatic horizon on black"
+  },
+  "works": [
+    {
+      "id": "A",
+      "path": "apps/desktop/src/assets/prism/quasar.png",
+      "inputs": [
+        "disk",
+        "lens"
+      ],
+      "transparent_background": false,
+      "prompt": "Use case: style transfer and recomposition for a finished illustrated launcher background. Image 1 is the user's flat illustrated quasar, the image to reinterpret in panoramic 16:9 landscape. Image 2 is ONLY the reference for the inky black of space and for a narrow accent of prismatic color. Create a fresh widescreen, full-bleed piece of 2D animation background art with the economy of shapes of image 1 and stronger, bolder art direction. No interface or type.\nThe view from high in a sea of dark clouds drifting into a black hole. An immense asymmetric vortex turns across the frame on a diagonal descending left to right, flowing beyond the edges of the frame. Put the pitch black perfectly round tiny sun at the precise horizontal center and 43 percent from the top, diameter 8 percent of the picture width. A blazing arc of ivory light and sea-green surrounds it. Silky wide sweeps of indigo, violet and dark cyan twist like curved cut paper in perspective into this one sharp ivory focus. One very fine refracted arc separates into coral, yellow, mint as it curls into the white. A translucent turquoise jet arcs up into a single high cropped cloud, a few flecks of stardust. Tall scalloped billowing cloud banks, wedge shaped tails and just a few elegant curls catch light from below, with the largest silhouettes in the near foreground wrapping into both lower corners. Some forms are almost lost in ink black. Impressive scale. Clearly separated near, mid and far layers. Asymmetry. Leave the entire lower middle behind a future play button dark and calm. Use real BLACK, lots of it especially sky at the top and the bottom fifth. No blue wash. All tones are bold flat 2D with 2 or 3 shadow colors per shape, restrained airbrushed atmospheric light at the center only, slight tooth of printed ink. Design like a beautiful art-directed cartoon film establishing shot with graphic negative space. Do not frame the whole disk as a floating logo. No speckle overload, no symbols, no text, no signs, no characters, no planets, no mechanical object, no photorealism, no watercolor, no 3D, no detailed digital painting, no thick outlines. Wide landscape 16:9."
+    },
+    {
+      "id": "B",
+      "path": "apps/desktop/src/assets/prism/ember.png",
+      "inputs": [
+        "lens",
+        "disk"
+      ],
+      "transparent_background": false,
+      "prompt": "Asset type: complete cinematic 16:9 horizontal background illustration for a desktop launcher, no interface or text. Image 1 is the user's black hole illustration to reinterpret in 2D hand animation. Image 2 is a simplification and shape language reference for the flat, stylized billowing clouds. Redesign this as one gorgeous original, minimalist cinematic widescreen painted 2D animation still.\nA vast pitch-black night. A single circular obsidian black hole floating just above center, perfectly centered left-right, center at y=43%, diameter 19% of the frame width, rimmed with an exquisitely thin warm white highlight. A monumental silken prismatic current slices through it at a slight diagonal, sweeping from below left up towards the upper right, arching over behind it and crossing its lower third, gravitational lensing. Bright as light cast through a prism, color separated into a few very bold flat tapering, curvy strokes in ivory, spectral vermilion, peach, hot pink, violet and electric ultramarine, tiny sliver of mint. A sweeping clean S gesture. Sparse four-point stars, small drifting light fragments. Deep rich warm-black fills 65 percent of the picture. Add one or two off-center foreground dark clouds at the bottom edges, graceful giant curls like Japanese waves in near-black aubergine and ultramarine, a few scalloped edges lit by reflected colorful rim light. A quiet low-key bottom center for a future UI. Powerful use of empty black space. Less is more. Sophisticated, timeless hand-drawn graphic design like a beautiful silkscreened retro-futurist French animation film poster without type, hint of analog grain on the colors only. Bold angular tapering shapes and curving hand-cut arcs. Keep the shapes simple and immaculate, almost abstract. Do not copy the busy brushwork of image 1. No photorealism, no tiny intricate detail, no ornamental space fantasy, no glossy gradients or 3D surfaces, no rulers or geometry diagrams, no lines of text, no characters, no planets, no frame. One landscape illustration edge-to-edge."
+    },
+    {
+      "id": "C",
+      "path": "apps/desktop/src/assets/prism/horizon.png",
+      "inputs": [
+        "B",
+        "lens",
+        "disk"
+      ],
+      "transparent_background": false,
+      "prompt": "Input 1 is the artwork to edit. Retain the single round black hole at this exact position and scale (x50% y42%) and a widescreen aspect of 16:9. Input 2 is a reference for the dynamic tilt, direction and broken edges of the light. Input 3 for stylized shapes of cloud banks. Re-illustrate the scene as an art-director's polished final background painting for a beautiful 2D animated short. Rich, sweeping, a little wild, an amazing sense of depth. Less geometric: make the light flow with gorgeous variable line weights, a real ink brush gesture. \nKeep large pools of pitch BLACK unmarked space, especially across the top and the lower center. A ribbon of near-white luminous ice-blue light enters from upper left, bends across the bottom quarter of the black sphere to lower right, and swirls in a gorgeous luminous arc above the black hole. Behind it a thinner counter-sweep. The flow is born of elegant tapering cel shapes, breaks into a few very fine, loose, detached streaks at speed. A delicate narrow length of light breaking into full rainbow diffraction (cyan, leaf green, sun yellow, vermilion, magenta) tightly traces the luminous core just along the one main edge. Predominantly ink black, ultramarine, periwinkle, icy lavender and paper-white, soft glow in the highlights. A few lovely four-point stars and sparse tiny little scattered white paint stars at different scales. Lower right foreground: a single great bank of dark billowing curled lilac-streaked nebula-clouds delicately rim-lit by the light from behind. Upper left cropped dark high cloud, distant flickers of light. Lovely hand-painted imperfect edges, subtle dry paper texture, bold large quiet areas of flat color. It must still be a simple, readable, stylized cel-animated background — keep it iconic and flat and black, with practiced organic marks. Nothing photo-real, no 3D, no noisy fine detail, no chunky rainbow stripes or rainbow arches, no people, no small planets, no type or logos. Full bleed landscape."
+    },
+    {
+      "id": "Eye",
+      "path": "apps/desktop/src/assets/prism/vortex.png",
+      "inputs": [
+        "C"
+      ],
+      "transparent_background": false,
+      "prompt": "Edit the provided key art into its NEXT SHOT, a stunning, widescreen, flat 2D animation background painting, camera now inside the black hole looking STRAIGHT DOWN the luminous maelstrom from FIRST PERSON. Preserve the same sophisticated graphic style, the same quiet black, crisp ink brush silhouettes, cool blue, ultramarine, lilac, ivory and very fine prism refractions. \nLandscape 16:9. The eye is exactly at 50 percent width and 50 percent height. Looking straight ahead, no tilt. All four edges bleed with 3 monumental foreshortened cresting waves of almost black cloud wrapping and twisting inward toward that distant black point, like the inside of a breaking surfer's tube, spiral flow. Big quiet shapes, smaller pockets of billowing curls. Selected thin edges pick up glowing icy lilac light and exquisite little windows of prismatic rainbow in the white, coral, gold, seaglass, violet. The very center of the image is a quiet rounded black void roughly one fifth of image width with space for a later object. Very dark spaces behind the gestures. Sparse elongated flecks catching light. Strong sense of scale and forward motion, cinematic. Irregular, asymmetrical, broad organic shapes and sharp accents, mostly clean flat dark color, very few fine details. No straight horizon or disk seen side-on, no actual water, no fluffy sky, no people, no cockpit, nothing floating in the center yet, no prism object yet, no mechanical tunnel or technology, no decorative border, no UI, no lettering. No photographic space, no 3D renders, no kaleidoscopic repetition. One single landscape frame."
+    },
+    {
+      "id": "Flow",
+      "path": "apps/desktop/src/assets/prism/daybreak.png",
+      "inputs": [
+        "C"
+      ],
+      "transparent_background": false,
+      "prompt": "Create a companion painting, a different shot after passing through the supplied black hole into interstellar space. Keep the same hand-painted 2D animation technique, the same flat illustrative style. Widescreen 16:9 horizontal full-bleed composition.\nA breathtaking POV flying forward at great speed, through an open sea of enormous nebula clouds towards the first morning in the far distance. A single tiny dazzling four-point ivory star is the vanishing point at exactly 50% x, 50% y, with a small warm atmospheric glow. Most of the image is empty BLACK ink, a deep starless gulf opening directly in front of you. One sharp, thin, painterly white comet trail with a sliver of prismatic rainbow at its edge sweeps from the vanishing point into the extreme bottom left edge of the frame like a racing brush stroke. Dimmer counterstream towards the distant upper right. Draw one massive bank of graphic, gorgeously curled clouds like cresting waves on the right, with edges lit from behind in faded coral pink and apricot, broad wine and midnight indigo shadows, and one lilac cloud formation emerging from the top left. Rich and simple, dramatically asymmetrical framing, beautiful space between the forms, almost black at top center and bottom center, a faint dusting of starlight. Very few details, use sweeping dry brush marks and controlled loss of edges. Expressive animation background art in flat layers of color from reference. Keep it dark. No people, no cockpit, NO black hole or central disk here, no planets, no ship, no UI, no lettering. No realistic CGI or busy scenery. One image."
+    },
+    {
+      "id": "Wisps",
+      "path": "apps/desktop/src/assets/prism/wisps.png",
+      "inputs": [
+        "C",
+        "Flow"
+      ],
+      "transparent_background": true,
+      "prompt": "Create a transparent PNG sprite sheet of FOUR detached individual hand-painted cloud cutouts in the art style of the input illustrations. These are isolated atmospheric foreground pieces to place inside these shots. Take motifs from their curving nebula clouds. Wide 3:2 sheet, strict 2x2 grid with generous gutters of clear transparent pixels between shapes. Each shape complete inside its quadrant, not touching any edge. Everything but the four shapes is fully transparent. No grid lines, no background. Crisp alpha edges.\nTop left: one elongated lilac and midnight indigo billow, with an elegant hook curling left, ice-white light on a thin crest, tapering to narrow whiplash tails. Top right: the same style but a smaller sweeping arc with two curls like a breaking wave with peach and coral rim light, deep wine purple shadows. Bottom left: a long curved luminous icy lavender brush stroke, a crescent of light, tiny accent of prism pink and cyan on one edge, pointing right. Bottom right: a slim midnight blue cloud crest with a sharp point, cyan turquoise accents and dark violet airy shadow merging into black, like a curling stylized comet. Distinct asymmetrical silhouettes, painterly 2D cels, flat light and shadow, broad calm shapes, minimum detail, barely a few detached flecks strictly inside each quadrant. No stars or rainbow in the background. True transparent background everywhere between the objects. No words, no text."
+    },
+    {
+      "id": "Moons",
+      "path": "apps/desktop/src/assets/prism/moons.png",
+      "inputs": [
+        "C",
+        "Flow"
+      ],
+      "transparent_background": true,
+      "prompt": "Produce FOUR immaculate, completely separate illustrated cutouts of distant planets, transparent PNG, for an original 2D game launcher flight animated scene. The supplied images are style inputs. Reuse their expressive flat cel painted shapes and very dark negative space. It is a SQUARE 1:1 texture atlas, exactly 4 assets aligned to a perfectly even two by two grid, **one planet at the center of each quadrant**. Fully transparent around the objects, clear margins, no drawn grid, no extras, every ring and wisp complete, never touching the adjacent quadrants. No cast shadows.\nUpper left: large black eclipsed planet with one beautiful broad iris lavender and nocturnal blue crescent, very fine ivory outline, a few sweeping brushstroke clouds like the first image, one clean bright razor thin platinum ring at an inclination, a sliver of spectrum. Upper right: a warm luminous carmine and peach crescent of a gas giant, plum-black shadow, very simple broad atmospheric storm bands curling like the second image. Lower left: a small midnight teal ocean moon with turquoise rim, swirling polar cloud eddies and a tiny strike of gold in the reflected light. Lower right: a dark violet indigo lunar orb, a few painterly blue-purple craters, upper right edge touched by icy silver light only. \nBeautiful restrained light from one side, capes of darkness, the spheres are all 60% dark. Large clean graphic flat limited colors, paired with a few sharp stylized hand-inked marks. Not cute cartoon stickers, no faces or outlines, no photorealism, no excessive detailing, no stars, no letters, no neon. No background, truly transparent."
+    },
+    {
+      "id": "Ember",
+      "path": "apps/desktop/src/assets/prism/orbit.png",
+      "inputs": [
+        "C"
+      ],
+      "transparent_background": true,
+      "prompt": "Adapt the supplied illustrated black hole for the game menu as ONE isolated wide transparent PNG cutout that can float on black. Keep the striking black round hole, wide sweeping broken brushstroke of white and lavender light across its lower portion and beautiful cool indigo brushwork curling up into a second wave behind. Narrow streaks of vivid rainbow diffraction (coral, yellow, cyan, blue) tracing the edge of the white brushstroke on the left AND a small part of the upper rim. Keep it noble, clean 2D and restrained like the source.\nRequired changes: remove the corner clouds, sky, background, star field, remove all surroundings. The black hole disk itself remains fully opaque black and perfectly round in the center of the image. End ALL the light trails and curves inside the frame, gently tapering into fine curling points on the left and right. Clean, organic edges. The isolated object has airy transparent margin all around. The sphere is fully opaque jet black, its radius ~15 percent of the image width. Center of the sphere in the middle horizontally and vertically. Preserve the focal white ring and the distinctive asymmetric gesture from the supplied picture. Landscape wide 16:9 canvas. No other objects, clouds, planets, lettering, frame or interface. True alpha background."
+    },
+    {
+      "id": "quasar-orbit",
+      "path": "apps/desktop/src/assets/prism/quasar-orbit.png",
+      "inputs": [
+        "A",
+        "Ember"
+      ],
+      "transparent_background": true,
+      "prompt": "Adapt image 1, the flat graphic turquoise and indigo quasar, into one complete isolated transparent-background PNG illustration for the loading screen of a desktop launcher. Image 2 is ONLY a framing reference for the required cutout, do NOT take its style or colours. A wide 16:9 transparent canvas. Exactly one black hole drawn in the same minimal flat 2D animation-cel style and colour blocking as image 1. Its solid opaque black circular core is at x50%, y54%. Surround it with image 1's luminous creamy white and celadon centre, sharp concentric curved turquoise, emerald, dark blue and purple brush-whorls. It is an inclined disk, foreshortened as in image 1, the left rim is higher than the right. From just behind the core, a slender turquoise plume of light gracefully twists towards the upper right, ending in a tiny curling cloud. A hairline of prismatic colour barely touches the front of the disk on the left. Keep this iconic, very few shapes, graphic stylised flat illustration. All streaks taper to elegant fine points. Draw the COMPLETE quasar with all strokes finished inside the image. Visible object fills about 88% of the width and 80% of the height, nothing cut off. Transparent pixels everywhere else, including between the luminous rings, no black backdrop, no scene, no card, no border, no extra clouds, no sparkles, no lettering or graphics. Flat finish. Avoid realistic rendering, texture noise, metallic detail, glitter, fussy filaments and glossy 3D."
+    },
+    {
+      "id": "ember-orbit",
+      "path": "apps/desktop/src/assets/prism/ember-orbit.png",
+      "inputs": [
+        "B",
+        "Ember"
+      ],
+      "transparent_background": true,
+      "prompt": "Adapt ONLY the artwork of image 1, the iconic coral-red black hole and elegant spectral ribbon, to be ONE complete cutout on a transparent background. Reference 2 is ONLY a guide for the aspect and transparent margins, not design or colours. A wide 16:9 transparent canvas for a game launcher's loading screen. Preserve the proportions and palette of image 1, single flat solid pure black circular core at x50% y48%, vivid clean white paper edge, flowing coral and watermelon red curved bands opened into a violet and deep cobalt crown, hot pink shadows. The coloured ring sits behind the opaque black circle and the continuous flowing ribbon of warm white light crosses in FRONT of its lower third, swinging from lower left to upper right in one gestural S curve, as in image 1. Thin tips of coral, magenta and indigo arc away smoothly and end in sharp points inside the canvas. No cut edges, illustration fills about 90% canvas width with transparent margins on all sides. Bold extremely clean, simple flat 2D screen-print cartoon illustration with wide blocks of colour and minimal shading like image 1. Transparent pixels everywhere else, including between the bright trails. No black sky, no scene, no clouds, no stars, no sparkles, no lettering, no typography, no text, no texture, no 3D, no extra detail, no card, no shadows. Keep the centre of the black hole absolutely black and opaque."
+    },
+    {
+      "id": "quasar-vortex",
+      "path": "apps/desktop/src/assets/prism/quasar-vortex.png",
+      "inputs": [
+        "A",
+        "Eye"
+      ],
+      "transparent_background": false,
+      "prompt": "Generate one new wide 16:9 illustration. This is the next shot of the animation from reference 1, now flying FIRST PERSON deep through the centre of its quasar. Image 1 sets the entire graphic style and palette: bold perfectly flat 2D black, indigo, sea green and turquoise, with extremely clean long sweeps like cut paper, cloud banks with big elegant cartoon curls and only a slender prismatic accent. Use image 2 ONLY as the example of the new head-on perspective, central aperture placement, dramatic depth and how shapes leave the frame. Look straight down a deep, open, spiralling tunnel of clouds at a precisely centered EMPTY solid black circular opening, diameter 18% of the image width. Asymmetric giant interlocking swirls of stylised turquoise wind, indigo and violet and long emerald twists, with inky black between them, large clean rounded cloud silhouettes in the near edges casting shadows. A single thin curved stripe of coral-peach, yellow, and mint along the edge of one stream, one beautiful beam of light arching into the funnel. Make it feel like a spectacular still from a flat 2D cartoon adventure. Let the closest few outer arcs run right off all edges of the screen. No trace of the original tilted disk or black ball. No straight beams, no objects, no characters, no planets, no triangles, no text, no UI, no lettering or borders. Big coherent, simple flat shapes with smooth curves and few tones. No 3D rendering, no intricate detail, no lens or glow effects, no noise or star field. This should match image 1 in colour and graphic cel style. Landscape 16:9."
+    },
+    {
+      "id": "ember-vortex",
+      "path": "apps/desktop/src/assets/prism/ember-vortex.png",
+      "inputs": [
+        "B",
+        "Eye"
+      ],
+      "transparent_background": false,
+      "prompt": "Make a widescreen 16:9 illustration. The next shot of the animation seen in reference 1, flying FIRST PERSON inside its golden prismatic ribbon, right down the throat of that black hole. Image 1 sets the entire graphic style: minimalist screenprinted retro 2D black sky, large elongated flat colour sweeps, sensual broad clean curves and colourful orange, watermelon, pink and ultraviolet, one slender bright golden ivory strip. Use image 2 ONLY as an example of the new head-on perspective and precise central aperture placement, dramatic depth, and how the shapes leave the frame. Look straight down a deep, open, spiralling tunnel of light at one precisely centered EMPTY solid black circular opening, diameter 18% of the image width. Asymmetric giant interlocking swirls of stylised coral-red, hot pink, deep indigo, black between. One brilliantly lit ivory stream rises from the lower left and loops over the aperture like an elongated S, a second smaller cobalt-violet stream sweeps in at the right. A few dark violet curling clouds with pink or orange edges at the extreme corners. The largest arms go off all edges of the screen. No trace of the original tilted disk or black ball. No additional objects, characters, planets, triangles, text, UI, lettering or borders. Big coherent, simple flat shapes with smooth curves and few tones like a dynamic minimalist 2D animated movie background. Wide areas of deep black sky visible between the shapes. No 3D rendering, no intricate detail, no lens or glow effects, no noise or star field. Match image 1 in colour and graphic cel style. Landscape 16:9."
+    },
+    {
+      "id": "quasar-dawn",
+      "path": "apps/desktop/src/assets/prism/quasar-dawn.png",
+      "inputs": [
+        "A",
+        "Flow"
+      ],
+      "transparent_background": false,
+      "prompt": "Make an original, minimal wide 16:9 2D animation background painting of space. The next shot after flying through image 1's quasar and emerging into open black space, looking from FIRST PERSON at the light of a distant turquoise star. Match the flat graphic cut-paper atmosphere and palette of image 1 with precision. Image 2 is ONLY the composition and placement reference: a tiny glowing four-point star at exactly x50% y50%, emitting a SINGLE sweeping stream of pale mint and white with a pencil-thin prismatic edge. This narrow light stream travels from the star towards the lower LEFT and goes out of frame. Behind it in the foreground on the right, one enormous shoulder of curling dark teal cloud, flat scallops of turquoise edges lit from behind and a few very elegant wind-swept deep purple and violet curls on the top left. The black sky is the largest shape in the image. About 70 percent of this canvas is ink black open void. Empty jet black all around the little star. The distant little star is the sole point of focus. Use big shapes, few colours, few details, deliberate precise graphic cel animation, design the shapes as fluid streaks and loops, solid silhouettes with just a few distinct light and shadow tones. No quasar and no black hole any more, no spiral, no planet, no starfield, no extra objects, no characters, no signs, no text, no UI, no logo. No photorealism, no painterly textures, no detail, no glossy effects. Widescreen landscape 16:9."
+    },
+    {
+      "id": "ember-dawn",
+      "path": "apps/desktop/src/assets/prism/ember-dawn.png",
+      "inputs": [
+        "B",
+        "Flow"
+      ],
+      "transparent_background": false,
+      "prompt": "Make an original minimal widescreen 16:9 2D animation background painting of space. The next shot after flying through image 1's black hole and emerging into open black space looking FIRST PERSON at the light of a distant golden star. Match the ultra flat, clean, minimalist retro screen print atmosphere and vivid palette of image 1 with precision. Image 2 is ONLY the composition and placement reference. A tiny glowing four-point star at exactly x50% y50%, emitting a SINGLE sweeping stream of pale apricot, bright cream, red and pink. This silk stream travels from the tiny star towards the lower LEFT and goes out of frame. Behind it in the foreground on the right, one enormous shoulder of deep purple and near black cloud, interrupted by a soaring wave that curls into a swoop like a breaking sea. Flat scallops of orange and watermelon pink edges lit from behind, a few very elegant wind-swept indigo and violet long streaks on the top left. The black sky is the largest shape in the image. About 70 percent of this canvas is ink black open void. Empty jet black all around the little star. The distant little star is the sole point of focus. Use big shapes, few colours and few details, deliberate precise graphic cel animation, design the shapes as fluid streaks and loops, solid silhouettes with just a few distinct light and shadow tones. No black hole any more, no spiral, no planet, no starfield, no extra objects, no characters, no signs, no text, no UI, no logo. No photorealism, no painterly textures, no detail, no lens or glossy effects. Widescreen landscape 16:9."
+    },
+    {
+      "id": "satellites",
+      "path": "apps/desktop/src/assets/prism/satellites.png",
+      "inputs": [
+        "A",
+        "B",
+        "Moons"
+      ],
+      "transparent_background": true,
+      "prompt": "A SQUARE 1:1 TRANSPARENT PNG sprite sheet of exactly FOUR isolated illustrated spherical planets arranged in a precise 2 by 2 square grid. Use the first two graphic references for visual style and the last image ONLY for the layout and margins. Each planet is fully framed inside one quadrant, with a transparent gap horizontally and vertically. No touching, no grid lines and nothing crossing quadrant boundaries. Absolutely flat graphic 2D screenprint planets in the very simple cartoon style of the first two images, NO painterly strokes or realistic rendering. Huge shapes with sweeping flowing curves and only a few colours, velvety black inky shadows covering the left half, one narrow luminous rim on the upper right. No texture, NO shading gradients. Light source is at the upper RIGHT of each planet. Keep each planet circular. Upper left at (25%,25%): an almost-black indigo planet with one fine turquoise and mint ring parallel to the disk from the first image, and a curling purple atmospheric cloud on the lit edge. Upper right at (75%,25%): an emerald, dark teal and turquoise gas giant with two or three flat cel-shaded swirl shapes and one ivory highlight. Lower left at (25%,75%): a warm orange, coral red, magenta and purple planet with a bold golden atmospheric swirl. Lower right at (75%,75%): a dark indigo ringed moon with a tangerine-red, gold and pink orbital ring and simple violet crescent edge. All four planets are about 33% of canvas width. Keep each shape very simple, elegant, graphic, like animated movie cels cut out from references 1 and 2. Transparent everywhere else, nothing linking them, do NOT add star specks, sparkle, blooms, glows, grids or ornaments. Do NOT include any background, sky, typography, labels, UI, platform, land, or shadows outside planets. Isolated complete silhouettes, not cut off. Transparent PNG, square."
+    },
+    {
+      "id": "currents",
+      "path": "apps/desktop/src/assets/prism/currents.png",
+      "inputs": [
+        "A",
+        "B",
+        "Wisps"
+      ],
+      "transparent_background": true,
+      "prompt": "A transparent PNG sprite sheet of exactly FOUR isolated illustrated wisps of cloud and wind in space. Four distinct shapes in a strict 2-by-2 array over alpha, on a canvas with aspect ratio 3:2, broader than tall. Reference 3 shows only the size and positioning of the four sprites; please do not copy its colours, glow, or texture. The art should perfectly match the graphic language of references 1 and 2, using the same extremely simple flat, opaque, clean, contourless curves. Use bold cut-paper shapes with upward wind-swept tails, crisp luminous cel highlights and dark shadows in large flat unbroken shapes. NO GLOW, no painterly texture or detail. Each wisp has an elongated silhouette that goes lower left to upper right in its quadrant and tapers to fine points on both ends. Let each occupy the centre of its quadrant with wide transparent margins, with a large transparent horizontal and vertical gap through the middle of the canvas, no overlap, no grid lines and nothing touching an edge. Top left: an isolated low, wide indigo cloud bank with two large smooth rounded cloud bulges and one elegant curled crest like image 1, lit from above with emerald and mint. Top right: an isolated sweeping elongated turquoise and dark teal wind swirl with a long thin mint green highlight. Bottom left: a scalloped dark purple and magenta cloud bank that curls into a breaking wave as in reference 2, with a thin edge lit in warm peach and orange. Bottom right: a long tapering dramatically curved silky streak of indigo, red and flaming orange with golden light along its leading edge. Four fully separate little cutouts on a transparent background. Just these four things. No background, skies, stars, specks, dots, lettering, UI, logos, outlines, diagrams, squares, dividers or text. Very flat cartoon graphic retro poster illustration. No blur, gradients, noise, bloom, halo, or shadows outside the shapes."
+    },
+    {
+      "id": "radiance",
+      "path": "apps/desktop/src/assets/prism/radiance.png",
+      "inputs": [
+        "C"
+      ],
+      "transparent_background": false,
+      "prompt": "Make a hand-painted texture map for the luminous matter of the attached illustration, not a scene. This is a new image. Look at the rough gouache light brushwork on the attached galaxy, especially the broken violet and white strokes, and paint a flat unwrapped strip of that material. Landscape wide 2:1 full-bleed rectangular black background. ONLY abstract streaks moving horizontally from left to right with a few bright flowing knots, like the pencil-test special-effects brush of a very good 2D animation studio. The ink should run in parallel from the left canvas edge to the right canvas edge, at every height in the picture. No vanishing point. Think fast motion smear, flattened ink eddies sloping by at most 5 degrees, broad broken scalloped curls of brush, split flicked tips, tiny flat spatters all horizontally stretched. Black should remain visible between swaths. Uneven negative space, highest detail at the lively top edge of each stroke. A mix of a handful of broad and fine strokes, dramatic difference in lengths and widths. Paint in flat, opaque cel tones, with black, dark indigo, lavender and hot paper-white; only a few thin flecks of iridescent blue, cyan and salmon. A sparse starless luminous paint field. Remain nearly black around all four outside edges, with each streak tapering to black, avoid abrupt cuts. There must be NO overall curve, NO circles, no rings, black hole, galaxy, sun, star, rainbow, sky, clouds, letters, labels, frame, divider or UI. Do not copy the subject of the reference. Absolutely no photo, no 3D, no lens glow or gradients, no fine noise, no speed-line perspective."
+    },
+    {
+      "id": "tempest",
+      "path": "apps/desktop/src/assets/prism/tempest.png",
+      "inputs": [],
+      "transparent_background": false,
+      "prompt": "Use case: stylized-concept\nAsset type: flat colour texture map for the surface of an illustrated gas planet in a hand-animated space flight, wide landscape 2:1, full bleed.\nPaint ONLY the unwrapped pattern of the cloud tops, seen directly from above like an abstract horizontal ink painting. One continuous rectangular texture. The image is filled all the way to each edge by three broad, long flowing interlocking weather belts. One bold, very sculptural curling storm in the middle-left, like a breaking Japanese wave seen in plan. A smaller deep curling hollow to the right, long scythe-shaped negative spaces, smooth stretched wisps that turn into large sweeping hook shapes. Detail is restrained. Use the asymmetry and energy of a gorgeous fantasy animation background. Large clear readable shapes with a few tapering angular cel highlights. Silhouette edges have a subtle hand-painted brush character, very clean with no small marks. Cel-painted shapes like folded cut paper, mostly flat colours. Deep aubergine and ink-black shadows, plum and wine-red half tones, a few broad vermilion and luminous apricot accents, just a few thin creamy peach edges nested in the curls. Dark overall, with a large amount of breathing room. Let those coloured bands flow across and off the left and right sides. No perspective, no light source, no horizon, no night sky, no stars, no circles or orbs, no depiction of a globe or the edge of a globe. No flecks, no spray, no debris, no particles. No grain or fine detail, no marble, no busy texture, no 3D gloss, no realism. No text, numbers, border or logo."
+    }
+  ]
+}

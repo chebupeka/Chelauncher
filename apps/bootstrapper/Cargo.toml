@@ -17,6 +17,15 @@ thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+base64 = "0.22.1"
+rfd = { version = "0.17.2", default-features = false }
+tao = "0.35.3"
+wry = { version = "0.55.1", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3.6"
+
 [lints]
 workspace = true
 

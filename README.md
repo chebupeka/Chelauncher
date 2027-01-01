@@ -2,14 +2,25 @@
 
 Лаунчер Minecraft для Windows с отдельными сборками, автоматической установкой Java и каталогом модов.
 
-[**Скачать Chelauncher для Windows**](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Setup.exe) · [Все версии](https://github.com/chebupeka/Chelauncher/releases)
+[**Загрузчик для Windows**](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Downloader.exe) · [Скачать установщик напрямую](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Setup.exe) · [Все версии](https://github.com/chebupeka/Chelauncher/releases)
+
+[Новое в Chelauncher 0.4.0](docs/release-notes.md) · [Миры и копии](docs/desktop-0.3.md#как-вернуть-мир) · [Друзья](docs/desktop-0.3.md#игра-с-друзьями) · [CJAVA в игре](docs/performance-lab.md#помощник-cjava-в-игре)
+
+## Призма и Legacy
+
+В **Настройки → Оформление лаунчера** выберите один из двух вариантов. Лаунчер запоминает выбор между запусками.
+
+| [Призма](docs/prism.md) | [Legacy](docs/images/legacy.png) |
+| --- | --- |
+| ![Чёрная дыра и кнопка «Играть»](docs/images/prism.png) | ![Лес, боковая панель и библиотека сборок](docs/images/legacy.png) |
+| По умолчанию. Три галактики, кнопка «Играть» внизу и полёт сквозь призму при запуске. | Классический лесной фон, боковая панель и сборки на главном экране. |
 
 ## Установка
 
-1. Скачайте `Chelauncher-Setup.exe` и запустите его. Поддерживаются Windows 10 и 11 (x64).
+1. Запустите [Chelauncher-Downloader.exe](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Downloader.exe). Он скачает установщик, сверит размер и SHA-256 и откроет его. Поддерживаются Windows 10 и 11 (x64).
 2. Откройте **Chelauncher** через меню «Пуск». Выберите ник и версию Minecraft. Лаунчер загрузит Java и игровые файлы при первом запуске.
 
-Для публичного релиза можно использовать [Chelauncher-Downloader.exe](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Downloader.exe). Он показывает прогресс загрузки, сверяет SHA-256 и открывает установщик последней версии с GitHub.
+При обрыве связи нажмите **Повторить** в [окне загрузчика](docs/images/downloader.png). Можно сразу открыть [Chelauncher-Setup.exe](https://github.com/chebupeka/Chelauncher/releases/latest/download/Chelauncher-Setup.exe). Достаточно одного из этих файлов.
 
 В релизной сборке доступен каталог Modrinth. Для поиска через CurseForge и генерации модпаков через OpenRouter нужны локальные ключи при сборке.
 

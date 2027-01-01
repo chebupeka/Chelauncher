@@ -1,14 +1,21 @@
 mod benchmark;
+mod cjava;
 mod covers;
+mod downloads;
 mod exchange;
 mod launch_status;
+mod library_fs;
 mod mod_tools;
 mod operations;
+mod prism;
 mod skin_server;
 mod skins;
+mod storage;
 mod together;
 mod tuning;
+mod updates;
 mod wardrobe;
+mod worlds;
 
 use std::{
     collections::HashSet,
@@ -77,6 +84,8 @@ struct AppState {
     operations: Arc<operations::Operations>,
     benchmark: Arc<benchmark::Session>,
     together: Arc<together::Session>,
+    pending_room: Arc<together::sync::Pending>,
+    friends: Arc<together::friends::Contacts>,
     server_java: Arc<TemurinJavaRuntimeManager>,
     server_downloads: Arc<HttpDownloadManager>,
     launch_status: Arc<LaunchStatus>,
@@ -86,6 +95,11 @@ struct AppState {
     skin_key: Arc<tokio::sync::OnceCell<Arc<SkinKey>>>,
     connection: ConnectionProbe,
     paths: AppPaths,
+    maintenance: Arc<storage::Maintenance>,
+    update_lock: Arc<tokio::sync::Mutex<()>>,
+    game_pid: Arc<std::sync::atomic::AtomicU32>,
+    game_boot: Arc<chelauncher_platform::process::ClientBoot>,
+    copy_warning: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl AppState {
@@ -119,6 +133,7 @@ impl From<chelauncher_domain::DomainError> for CommandError {
 
 #[tauri::command]
 async fn list_profiles(state: State<'_, AppState>) -> Result<Vec<Profile>, CommandError> {
+    let _library = state.operations.access()?;
     state.profiles.list().await.map_err(Into::into)
 }
 
@@ -127,6 +142,7 @@ async fn create_offline_profile(
     state: State<'_, AppState>,
     nickname: String,
 ) -> Result<Profile, CommandError> {
+    let _library = state.operations.access()?;
     state
         .profiles
         .create_offline(nickname)
@@ -136,6 +152,7 @@ async fn create_offline_profile(
 
 #[tauri::command]
 async fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceManifest>, CommandError> {
+    let _library = state.operations.access()?;
     state.instances.list().await.map_err(Into::into)
 }
 
@@ -146,6 +163,7 @@ async fn create_vanilla_instance(
     directory_name: String,
     minecraft_version: String,
 ) -> Result<InstanceManifest, CommandError> {
+    let _library = state.operations.access()?;
     state
         .instances
         .create(CreateInstanceRequest {
@@ -168,6 +186,7 @@ async fn create_instance(
     loader_type: LoaderType,
     loader_version: Option<String>,
 ) -> Result<InstanceManifest, CommandError> {
+    let _library = state.operations.access()?;
     state
         .instances
         .create(CreateInstanceRequest {
@@ -207,6 +226,7 @@ async fn list_loader_versions(
     minecraft_version: String,
     loader_type: LoaderType,
 ) -> Result<Vec<LoaderVersion>, CommandError> {
+    let _library = state.operations.access()?;
     state
         .loaders
         .provider(loader_type)?
@@ -218,12 +238,14 @@ async fn list_loader_versions(
 #[tauri::command]
 async fn launch_instance(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     instance_id: uuid::Uuid,
     profile_id: uuid::Uuid,
     without_optimizations: Option<bool>,
     together_session: Option<uuid::Uuid>,
+    prism: Option<bool>,
+    prism_theme: Option<prism::Theme>,
 ) -> Result<ProcessExit, CommandError> {
+    let state = app.state::<AppState>();
     let _guard = state.operations.launch(Some(instance_id))?;
     if let Some(id) = together_session {
         state.together.destination(instance_id, profile_id, id)?;
@@ -241,7 +263,7 @@ async fn launch_instance(
             .await;
         let mut plan = cancelled_as_message(plan, &cancellation)?;
         let instance = state.instances.get(instance_id).await?;
-        prepare_menu_mod(
+        let themed = prepare_menu_mod(
             &plan,
             &instance.minecraft_version,
             instance.loader.loader_type,
@@ -266,7 +288,25 @@ async fn launch_instance(
                 id,
             )?;
         }
-        run_with_minimized_launcher(&app, &state, &plan).await
+        let _splash = prism::prepare(
+            &state,
+            &mut plan,
+            &instance.minecraft_version,
+            instance.loader.loader_type,
+            prism,
+            prism_theme.unwrap_or_default(),
+            themed,
+        )
+        .await;
+        run_with_handoff(
+            &app,
+            &state,
+            &mut plan,
+            tuning::Target::Pack { instance_id },
+            without_optimizations != Some(true),
+            cancellation.clone(),
+        )
+        .await
     }
     .await;
     state.launch_status.finish();
@@ -276,12 +316,14 @@ async fn launch_instance(
 #[tauri::command]
 async fn launch_version(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     minecraft_version: String,
     loader_type: Option<LoaderType>,
     profile_id: uuid::Uuid,
     without_optimizations: Option<bool>,
+    prism: Option<bool>,
+    prism_theme: Option<prism::Theme>,
 ) -> Result<ProcessExit, CommandError> {
+    let state = app.state::<AppState>();
     let _guard = state.operations.launch(None)?;
     let cancellation = state.launch_status.begin();
     let loader_type = loader_type.unwrap_or(LoaderType::Vanilla);
@@ -297,7 +339,7 @@ async fn launch_version(
             )
             .await;
         let mut plan = cancelled_as_message(plan, &cancellation)?;
-        prepare_menu_mod(&plan, &minecraft_version, loader_type).await;
+        let themed = prepare_menu_mod(&plan, &minecraft_version, loader_type).await;
         let _skin_server = prepare_skin(
             &state,
             profile_id,
@@ -307,7 +349,28 @@ async fn launch_version(
             &cancellation,
         )
         .await?;
-        run_with_minimized_launcher(&app, &state, &plan).await
+        let _splash = prism::prepare(
+            &state,
+            &mut plan,
+            &minecraft_version,
+            loader_type,
+            prism,
+            prism_theme.unwrap_or_default(),
+            themed,
+        )
+        .await;
+        run_with_handoff(
+            &app,
+            &state,
+            &mut plan,
+            tuning::Target::Quick {
+                minecraft_version,
+                loader_type,
+            },
+            without_optimizations != Some(true),
+            cancellation.clone(),
+        )
+        .await
     }
     .await;
     state.launch_status.finish();
@@ -343,22 +406,54 @@ fn cancel_launch(state: State<'_, AppState>) {
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-fn launch_progress(state: State<'_, AppState>) -> LaunchProgressView {
-    state.launch_status.view()
+fn launch_progress(
+    state: State<'_, AppState>,
+    animation_pending: Option<bool>,
+) -> LaunchProgressView {
+    state
+        .launch_status
+        .presenting(animation_pending.unwrap_or(false));
+    let mut view = state.launch_status.view();
+    view.running &= state.game_pid.load(std::sync::atomic::Ordering::Acquire) != 0;
+    if view.running {
+        view.boot = Some(state.game_boot.phase());
+    }
+    view
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+fn keep_launcher_visible(state: State<'_, AppState>) {
+    state.launch_status.background();
+}
+
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri injects an owned webview window"
+)]
+fn webview_memory(window: tauri::WebviewWindow, inactive: bool) {
+    #[cfg(windows)]
+    let _ = window.with_webview(move |webview| {
+        chelauncher_webview::set_inactive(&webview.controller(), inactive);
+    });
+    #[cfg(not(windows))]
+    let _ = (window, inactive);
 }
 
 /// Brings the menu themes mod into a modded game. The themes are cosmetic, so a failure
 /// only leaves the vanilla menu and never stops the launch.
-async fn prepare_menu_mod(plan: &LaunchPlan, minecraft_version: &str, loader_type: LoaderType) {
+async fn prepare_menu_mod(
+    plan: &LaunchPlan,
+    minecraft_version: &str,
+    loader_type: LoaderType,
+) -> bool {
     if loader_type == LoaderType::Vanilla {
-        return;
+        return false;
     }
-    let _ = chelauncher_content::ensure_menu_mod(
-        &plan.working_directory,
-        minecraft_version,
-        loader_type,
-    )
-    .await;
+    chelauncher_content::ensure_menu_mod(&plan.working_directory, minecraft_version, loader_type)
+        .await
+        .unwrap_or(false)
 }
 
 /// Brings the skin mod into a modded game and puts the profile skin where it reads it;
@@ -467,22 +562,53 @@ async fn serve_vanilla_skin(
 }
 
 /// Leave the launcher reachable from the taskbar for other packs.
-async fn run_with_minimized_launcher(
+async fn run_with_handoff(
     app: &tauri::AppHandle,
     state: &AppState,
-    plan: &LaunchPlan,
+    plan: &mut LaunchPlan,
+    target: tuning::Target,
+    optimized: bool,
+    cancellation: CancellationToken,
 ) -> Result<ProcessExit, CommandError> {
-    let window = app.get_webview_window("main");
-    // Window visibility is cosmetic; it must never block or fail the launch.
-    if let Some(window) = &window {
-        let _ = window.minimize();
+    let worlds = worlds::Worlds::from_game(&state.paths.root, &plan.working_directory, target.id());
+    worlds::automatic(state, worlds.clone(), cancellation.clone()).await?;
+    if cancellation.is_cancelled() {
+        return Err(DomainError::Conflict("Запуск отменён.".into()).into());
     }
+    let live = if optimized {
+        cjava::begin(state, &target, plan).await
+    } else {
+        None
+    };
+    let window = app.get_webview_window("main");
     state.launch_status.running();
-    let result = state.launch.run_plan(plan, CancellationToken::new()).await;
+    // Poll the process and window concurrently. An early exit drops the watcher
+    // immediately, so it cannot minimize a later launch or delay an error.
+    let mut result = {
+        let run = state.launch.run_plan(plan, CancellationToken::new());
+        tokio::pin!(run);
+        tokio::select! {
+            biased;
+            result = &mut run => result,
+            visible = prism::wait_for_window(&state.game_pid, &state.launch_status) => {
+                if visible && state.launch_status.opening() && let Some(window) = &window {
+                    let _ = window.minimize();
+                }
+                state.launch_status.window_ready();
+                run.await
+            }
+        }
+    };
+    if let Some(session) = live {
+        session.finish(result.as_mut().ok()).await;
+    }
     if let Some(window) = &window {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+    if result.as_ref().is_ok_and(|exit| exit.success) {
+        worlds::automatic(state, worlds, CancellationToken::new()).await?;
     }
     result.map_err(Into::into)
 }
@@ -513,6 +639,7 @@ async fn set_vanilla_options(
     mode: VanillaMode,
     measure: bool,
 ) -> Result<(), CommandError> {
+    let _library = state.operations.access()?;
     state
         .settings
         .set_vanilla_options(mode, measure)
@@ -525,6 +652,7 @@ async fn set_launch_options(
     state: State<'_, AppState>,
     options: LaunchOptions,
 ) -> Result<GlobalSettings, CommandError> {
+    let _library = state.operations.access()?;
     state
         .settings
         .set_launch_options(options)
@@ -537,6 +665,7 @@ async fn open_instance_folder(
     state: State<'_, AppState>,
     instance_id: uuid::Uuid,
 ) -> Result<(), CommandError> {
+    let _library = state.operations.access()?;
     let directory = state.launch.instance_game_directory(instance_id).await?;
     open_directory(&directory).await
 }
@@ -547,6 +676,7 @@ async fn open_version_folder(
     minecraft_version: String,
     loader_type: Option<LoaderType>,
 ) -> Result<(), CommandError> {
+    let _library = state.operations.access()?;
     let directory = state.launch.version_game_directory(
         minecraft_version,
         loader_type.unwrap_or(LoaderType::Vanilla),
@@ -589,6 +719,7 @@ async fn mod_inventory(
     state: State<'_, AppState>,
     instance_id: uuid::Uuid,
 ) -> Result<Vec<ModPreview>, CommandError> {
+    let _library = state.operations.access()?;
     state
         .content_installer
         .mod_inventory(instance_id)
@@ -852,6 +983,7 @@ async fn loader_game_versions(
     state: State<'_, AppState>,
     loader_type: LoaderType,
 ) -> Result<Vec<String>, CommandError> {
+    let _library = state.operations.access()?;
     state
         .loaders
         .provider(loader_type)?
@@ -936,6 +1068,7 @@ async fn set_profile_skin(
     png: Vec<u8>,
     model: SkinModel,
 ) -> Result<Profile, CommandError> {
+    let _library = state.operations.access()?;
     let previous = state.profiles.get(profile_id).await?.skin_id;
     let skin_id = skins::save(&state.skins_directory(), &png).await?;
     let profile = state
@@ -955,6 +1088,7 @@ async fn set_profile_skin_model(
     profile_id: uuid::Uuid,
     model: SkinModel,
 ) -> Result<Profile, CommandError> {
+    let _library = state.operations.access()?;
     let current = state.profiles.get(profile_id).await?;
     state
         .profiles
@@ -968,6 +1102,7 @@ async fn clear_profile_skin(
     state: State<'_, AppState>,
     profile_id: uuid::Uuid,
 ) -> Result<Profile, CommandError> {
+    let _library = state.operations.access()?;
     let current = state.profiles.get(profile_id).await?;
     let profile = state
         .profiles
@@ -984,6 +1119,7 @@ async fn get_profile_skin(
     state: State<'_, AppState>,
     profile_id: uuid::Uuid,
 ) -> Result<Option<Vec<u8>>, CommandError> {
+    let _library = state.operations.access()?;
     let profile = state.profiles.get(profile_id).await?;
     match profile.skin_id {
         Some(skin_id) => skins::load(&state.skins_directory(), skin_id)
@@ -995,6 +1131,7 @@ async fn get_profile_skin(
 
 #[tauri::command]
 async fn get_settings(state: State<'_, AppState>) -> Result<GlobalSettings, CommandError> {
+    let _library = state.operations.access()?;
     state.settings.get().await.map_err(Into::into)
 }
 
@@ -1003,6 +1140,7 @@ async fn set_global_memory(
     state: State<'_, AppState>,
     memory_mib: u32,
 ) -> Result<GlobalSettings, CommandError> {
+    let _library = state.operations.access()?;
     state
         .settings
         .set_memory(memory_mib)
@@ -1014,6 +1152,7 @@ async fn set_global_memory(
 async fn list_minecraft_versions(
     state: State<'_, AppState>,
 ) -> Result<Vec<MinecraftVersionSummary>, CommandError> {
+    let _library = state.operations.access()?;
     state
         .minecraft
         .version_catalog(true, CancellationToken::new())
@@ -1032,6 +1171,7 @@ struct InstalledGames {
 
 #[tauri::command]
 async fn list_installed_games(state: State<'_, AppState>) -> Result<InstalledGames, CommandError> {
+    let _library = state.operations.access()?;
     let instances = state.instances.list().await?;
     let instances_directory = state.settings.get().await?.instances_directory;
     let minecraft = state.paths.minecraft.clone();
@@ -1138,6 +1278,7 @@ async fn install_curseforge_modpack(
     display_name: String,
     directory_name: String,
 ) -> Result<InstanceManifest, CommandError> {
+    let _library = state.operations.access()?;
     state
         .content_installer
         .install_modpack(
@@ -1178,6 +1319,7 @@ async fn generate_modpack(
     state: State<'_, AppState>,
     request: ModpackRequest,
 ) -> Result<GeneratedModpack, CommandError> {
+    let _library = state.operations.access()?;
     let generator = state
         .modpack_generator
         .clone()
@@ -1268,6 +1410,9 @@ async fn initialize(paths: AppPaths) -> chelauncher_domain::Result<AppState> {
         downloads.clone(),
         extractor.clone(),
     )?);
+    let runner = Arc::new(TokioProcessRunner::new(paths.logs.clone()));
+    let game_pid = runner.process_id();
+    let game_boot = runner.client_boot();
     let launch = LaunchService::new(LaunchServiceDependencies {
         quick_launch_directory: quick_launch_directory(&paths),
         instances: store.clone(),
@@ -1279,7 +1424,7 @@ async fn initialize(paths: AppPaths) -> chelauncher_domain::Result<AppState> {
         java: java.clone(),
         loaders: loaders.clone(),
         planner: Arc::new(VanillaLaunchPlanner::new()),
-        runner: Arc::new(TokioProcessRunner::new(paths.logs.clone())),
+        runner,
         progress: launch_status.clone(),
         physical_memory_mib: physical_memory_mib.clone(),
     });
@@ -1299,7 +1444,8 @@ async fn initialize(paths: AppPaths) -> chelauncher_domain::Result<AppState> {
         loaders.clone(),
         paths.instances.clone(),
         paths.temp.clone(),
-    );
+    )
+    .with_transfer_center(downloads.shared_center());
     Ok(AppState {
         profiles: ProfileService::new(store.clone()),
         instances: InstanceService::new(store.clone(), minecraft.clone(), loaders.clone()),
@@ -1309,6 +1455,8 @@ async fn initialize(paths: AppPaths) -> chelauncher_domain::Result<AppState> {
         minecraft,
         curseforge,
         together: Arc::default(),
+        pending_room: Arc::default(),
+        friends: Arc::default(),
         server_java: java,
         server_downloads: Arc::new(downloads.separate_progress()),
         launch_installer: content_installer.with_downloads(downloads),
@@ -1325,6 +1473,11 @@ async fn initialize(paths: AppPaths) -> chelauncher_domain::Result<AppState> {
         authlib_injector,
         skin_key: Arc::new(tokio::sync::OnceCell::new()),
         connection: ConnectionProbe::new()?,
+        maintenance: Arc::default(),
+        update_lock: Arc::default(),
+        game_pid,
+        game_boot,
+        copy_warning: Arc::default(),
         paths,
     })
 }
@@ -1337,6 +1490,9 @@ async fn initialize(paths: AppPaths) -> chelauncher_domain::Result<AppState> {
 /// directory, local state cannot be initialized, or Tauri cannot create its
 /// main window. Runtime/domain failures are returned to the UI as typed errors.
 pub fn run() {
+    if updates::startup() {
+        return;
+    }
     let scratch = startup_check::enabled().then(|| {
         tempfile::Builder::new()
             .prefix("chelauncher-check-")
@@ -1347,8 +1503,21 @@ pub fn run() {
         || AppPaths::discover().expect("application data path must be available"),
         |root| AppPaths::from_root(root.path().join("data")),
     );
-    let state = tauri::async_runtime::block_on(initialize(paths))
+    let (paths, maintenance) = match storage::open(&paths.root) {
+        Ok(value) => value,
+        Err(error) => {
+            if scratch.is_some() {
+                std::process::exit(1);
+            }
+            rfd::MessageDialog::new().set_title("Chelauncher")
+                .set_description(format!("Не удалось открыть папку игры. Проверьте подключение диска и повторите.\n{error}"))
+                .set_level(rfd::MessageLevel::Error).show();
+            return;
+        }
+    };
+    let mut state = tauri::async_runtime::block_on(initialize(paths))
         .expect("launcher core initialization failed");
+    state.maintenance = maintenance;
     if scratch.is_none() {
         detect_memory(state.physical_memory_mib.clone());
         warm_version_lists(&state);
@@ -1451,7 +1620,8 @@ fn serve(state: AppState, scratch: Option<tempfile::TempDir>) {
                 // Dropping the process runner would kill the active Java process.
                 tauri::WindowEvent::CloseRequested { api, .. }
                     if window.state::<AppState>().launch_status.view().running
-                        || window.state::<AppState>().together.running() =>
+                        || window.state::<AppState>().together.running()
+                        || window.state::<AppState>().maintenance.busy() =>
                 {
                     api.prevent_close();
                     let _ = window.minimize();
@@ -1475,8 +1645,21 @@ fn serve(state: AppState, scratch: Option<tempfile::TempDir>) {
     builder.run(context).expect("failed to run Chelauncher");
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Tauri's generated dispatcher requires a single list of IPC commands"
+)]
 fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     builder.invoke_handler(tauri::generate_handler![
+        webview_memory,
+        updates::launcher_update,
+        storage::storage_usage,
+        storage::storage_choose,
+        storage::storage_progress,
+        storage::storage_move,
+        downloads::transfer_center,
+        worlds::world_copies,
+        worlds::world_copy_warning,
         show_startup_splash,
         finish_startup,
         list_profiles,
@@ -1501,11 +1684,16 @@ fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
         together::together_preview,
         together::together_folder,
         together::together_status,
+        together::friends::friends_open,
+        together::friends::friends_status,
+        together::friends::friends_action,
         together::start_together,
         together::together_networks,
         together::rooms::share_together,
         together::rooms::invite_together,
         together::rooms::revoke_together,
+        together::sync::together_inspect,
+        together::sync::together_sync,
         together::rooms::join_together,
         together::stop_together,
         wardrobe::wardrobe_page,
@@ -1520,6 +1708,7 @@ fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
         generate_modpack,
         cancel_modpack_generation,
         cancel_launch,
+        keep_launcher_visible,
         launch_progress,
         system_memory,
         benchmark::benchmark_worlds,
@@ -1527,6 +1716,7 @@ fn register_commands(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<taur
         benchmark::arm_benchmark,
         benchmark::run_benchmark,
         tuning::hardware_profile,
+        cjava::cjava_profile,
         tuning::choose_runtime,
         tuning::set_pack_runtime,
         tuning::video_options,

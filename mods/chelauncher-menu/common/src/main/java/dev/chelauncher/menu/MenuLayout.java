@@ -133,6 +133,7 @@ public final class MenuLayout {
     }
 
     static void splash(GuiGraphics graphics, Theme theme, int width, int height, float opacity) {
+        if (theme == Themes.PRISM) return;
         Component text = Component.literal(ModResources.text(ChelauncherMenu.MOD_ID + ".splash." + theme.id() + "." + SPLASH));
         int span = panel(width, height);
         float cx = center(width, height);

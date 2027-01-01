@@ -35,10 +35,37 @@ pub struct Link {
 
 /// Status polling must not keep an abandoned connection alive.
 #[derive(Clone, Debug)]
-pub struct Monitor(WeakConnectionHandle);
+pub struct Monitor(PathMeter);
+#[derive(Clone, Debug)]
+enum PathMeter {
+    Internet(WeakConnectionHandle),
+    Lan(Arc<std::sync::atomic::AtomicU64>),
+}
 impl Monitor {
+    pub(super) fn lan() -> Self {
+        Self(PathMeter::Lan(Arc::default()))
+    }
+    pub(super) fn measure(&self, rtt: Duration) {
+        if let PathMeter::Lan(value) = &self.0 {
+            value.store(
+                u64::try_from(rtt.as_micros().div_ceil(1000))
+                    .unwrap_or(u64::MAX)
+                    .max(1),
+                std::sync::atomic::Ordering::Release,
+            );
+        }
+    }
     pub fn link(&self) -> Option<Link> {
-        let connection = self.0.upgrade()?;
+        let connection = match &self.0 {
+            PathMeter::Internet(handle) => handle.upgrade()?,
+            PathMeter::Lan(value) => {
+                let rtt_ms = value.load(std::sync::atomic::Ordering::Acquire);
+                return (rtt_ms != 0).then_some(Link {
+                    direct: true,
+                    rtt_ms,
+                });
+            }
+        };
         let paths = connection.paths();
         let path = paths.iter().find(iroh::endpoint::Path::is_selected)?;
         Some(Link {
@@ -79,7 +106,7 @@ fn relay_mode(list: Option<&str>) -> Result<RelayMode> {
     Ok(RelayMode::custom(urls))
 }
 
-fn tag(url: &RelayUrl) -> [u8; 4] {
+pub(super) fn tag(url: &RelayUrl) -> [u8; 4] {
     let hash = Sha256::digest(url.to_string().as_bytes());
     [hash[0], hash[1], hash[2], hash[3]]
 }
@@ -171,20 +198,28 @@ async fn authenticate(
     connection: &Connection,
     room: &Room,
     roster: &SharedRoster,
-) -> io::Result<Control> {
+) -> io::Result<Option<Control>> {
     let (send, recv) = connection.accept_bi().await.map_err(io::Error::other)?;
     let mut tunnel = join(recv, send);
-    if tunnel.read_u8().await? != transport::CLAIM {
+    let command = tunnel.read_u8().await?;
+    if !matches!(command, transport::CLAIM | transport::PREVIEW) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     let mut key = [0; 24];
     tunnel.read_exact(&mut key).await?;
+    if command == transport::PREVIEW {
+        let result = transport::preview(&mut tunnel, roster, room, &key).await;
+        tunnel.shutdown().await?;
+        let _ = tunnel.into_inner().1.stopped().await;
+        result?;
+        return Ok(None);
+    }
     let result = transport::claim(
         &mut tunnel,
         roster,
         &room.version,
         key,
-        Some(Monitor(connection.weak_handle())),
+        Some(Monitor(PathMeter::Internet(connection.weak_handle()))),
     )
     .await;
     tunnel.shutdown().await?;
@@ -192,14 +227,16 @@ async fn authenticate(
         // Give the peer time to receive a useful rejection before QUIC CLOSE.
         let _ = tunnel.into_inner().1.stopped().await;
     }
-    result
+    result.map(Some)
 }
 
 async fn handle(incoming: Incoming, room: Arc<Room>, roster: SharedRoster) -> io::Result<()> {
     let connection = timeout(AUTH, std::future::IntoFuture::into_future(incoming))
         .await?
         .map_err(io::Error::other)?;
-    let control = timeout(AUTH, authenticate(&connection, &room, &roster)).await??;
+    let Some(control) = timeout(AUTH, authenticate(&connection, &room, &roster)).await?? else {
+        return Ok(());
+    };
     let mut games = JoinSet::new();
     loop {
         tokio::select! {
@@ -210,13 +247,51 @@ async fn handle(incoming: Incoming, room: Arc<Room>, roster: SharedRoster) -> io
                 let Ok((send, recv)) = next else { break };
                 if games.len() >= STREAMS as usize { continue; }
                 let name = control.0.name.clone();
-                let backend = room.backend;
-                games.spawn(async move { game::forward(join(recv, send), backend, &name).await });
+                let playing = room.clone();
+                games.spawn(async move { game::forward(join(recv, send), &playing, &name).await });
             }
         }
     }
     connection.close(0u32.into(), b"closed");
     Ok(())
+}
+
+fn destination(ticket: &InternetTicket) -> Result<(RelayMode, EndpointAddr)> {
+    let mode = relays()?;
+    let relay = mode
+        .relay_map()
+        .urls::<Vec<_>>()
+        .into_iter()
+        .find(|url| tag(url) == ticket.relay)
+        .ok_or_else(|| {
+            problem("Неизвестный ретранслятор. Обновите оба лаунчера и запросите новый код.")
+        })?;
+    let destination = EndpointAddr::new(ticket.id).with_relay_url(relay);
+    Ok((mode, destination))
+}
+pub(super) async fn inspect(ticket: InternetTicket, game: &str) -> Result<Vec<u8>> {
+    let (mode, address) = destination(&ticket)?;
+    inspect_at(builder(mode, false), address, ticket, game).await
+}
+pub(super) async fn inspect_at(
+    config: Builder,
+    address: EndpointAddr,
+    ticket: InternetTicket,
+    game: &str,
+) -> Result<Vec<u8>> {
+    timeout(CONNECT, async {
+        let endpoint = config.bind().await.map_err(|_| unavailable())?;
+        let connection = endpoint.connect(address, ALPN).await.map_err(|_| {
+            problem("Хозяин не отвечает. Проверьте интернет и попросите открыть комнату.")
+        })?;
+        let (send, recv) = connection.open_bi().await.map_err(|_| transport::lost())?;
+        let data = transport::inspect(&mut join(recv, send), ticket.key, &ticket.name, game).await;
+        connection.close(0u32.into(), b"checked");
+        endpoint.close().await;
+        data
+    })
+    .await
+    .map_err(|_| problem("Проверка заняла слишком долго. Попросите новый код."))?
 }
 
 pub(super) struct Client {
@@ -226,20 +301,11 @@ pub(super) struct Client {
 
 impl Client {
     pub fn monitor(&self) -> Monitor {
-        Monitor(self.connection.weak_handle())
+        Monitor(PathMeter::Internet(self.connection.weak_handle()))
     }
 
     pub async fn connect(ticket: InternetTicket, game: &str) -> Result<Self> {
-        let mode = relays()?;
-        let relay = mode
-            .relay_map()
-            .urls::<Vec<_>>()
-            .into_iter()
-            .find(|url| tag(url) == ticket.relay)
-            .ok_or_else(|| {
-                problem("Неизвестный ретранслятор. Обновите оба лаунчера и запросите новый код.")
-            })?;
-        let destination = EndpointAddr::new(ticket.id).with_relay_url(relay);
+        let (mode, destination) = destination(&ticket)?;
         Self::dial(builder(mode, false), destination, ticket, game).await
     }
 

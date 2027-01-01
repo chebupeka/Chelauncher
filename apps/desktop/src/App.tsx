@@ -5,7 +5,14 @@ import { NavigationRail, WindowControls, useAtmosphere, type Page } from "./Laun
 import { useGameLauncher } from "./useGameLauncher";
 import { useLibraryState } from "./useLibraryState";
 import { BoostDialog, boostCatalog, readBoostOptions } from "./FpsBoost";
-import { CrashDialog, LaunchProgressBar } from "./LaunchFeedback";
+import { useGameWindow } from "./useGameWindow";
+import { useAppearance } from "./prism/appearance";
+import { LaunchScene, PrismSky } from "./prism/LaunchScene";
+import { useStartupUpdate } from "./Updates";
+import { useCards } from "./Personalize";
+import { pinnedOrder } from "./personalization";
+import { useLaunchMeter, LaunchButton } from "./LaunchMeter";
+import { CrashDialog } from "./LaunchFeedback";
 import { SettingsPage, useLaunchSettings } from "./SettingsPage";
 import { effectiveBoostOptions } from "./boostRules";
 import { QuickPlay } from "./QuickPlay";
@@ -15,6 +22,8 @@ import { SeasonalScene } from "./SeasonalScene";
 import { type MenuEntry } from "./ContextMenu";
 import type { LabTarget } from "./PerformanceLab";
 import { Cover, useCovers } from "./Cover";
+import { useFriends } from "./together/useFriends";
+import { FriendToast, Friends } from "./together/Friends";
 import { Together, TogetherShortcut, useTogether } from "./Together";
 import { PackExchange } from "./PackExchange";
 import { DeleteDialog } from "./DeleteDialog";
@@ -28,6 +37,8 @@ const PerformanceLab = lazy(() => import("./PerformanceLab").then((m) => ({ defa
 
 export function App() {
   const [page, setPage] = useState<Page>("play");
+  const { prism } = useAppearance();
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const online = useOnline();
   const notices = useNotifications();
   const { notify, fail } = notices;
@@ -58,20 +69,12 @@ export function App() {
     curseforgeConfigured,
     aiConfigured,
   } = useLibraryState(online, launchSettings, fail);
-  const {
-    launchingId,
-    runningId,
-    launchTitle,
-    cjavaRunning,
-    crash,
-    setCrash,
-    launch,
-    launchVersion,
-    repair,
-    openFolder,
-  } = useGameLauncher(activeProfile, () => setSwitcherOpen(true), refreshInstalled, launchSettings, notices);
+  const { launchingId, runningId, launchTitle, crash, setCrash, launch, launchVersion, repair, openFolder } =
+    useGameLauncher(activeProfile, () => setSwitcherOpen(true), refreshInstalled, launchSettings, notices);
+  useStartupUpdate(!booting && online, notify);
   const { season, atmosphereEnabled, toggleAtmosphere } = useAtmosphere();
-  const covers = useCovers(instances);
+  const resting = useGameWindow(!!runningId && launchingId !== "repair");
+  const covers = useCovers(instances, resting);
   const together = useTogether();
   const [cover, setCover] = useState<Instance>();
   const [catalogTargetId, setCatalogTargetId] = useState<string | null>(null);
@@ -87,6 +90,23 @@ export function App() {
   const [generatorVisited, setGeneratorVisited] = useState(false);
   const [pendingMods, setPendingMods] = useState<string[]>([]);
   const libraryFilters = useLibraryFilters();
+  const cards = useCards(activeProfile?.profileId);
+  const sorted = pinnedOrder(shownInstances, cards.pins);
+  const meter = useLaunchMeter(launchingId, launchTitle, cards.playedNow, (text) => notify(text, "error"));
+  const flight = prism && meter.inFlight;
+  const switching = switcherOpen || (!booting && inTauri() && !profiles.length);
+  const signin = switching && !profiles.length;
+  const showLibrary = page === "play" && (!prism || libraryOpen);
+  const friends = useFriends(
+    activeProfile?.profileId,
+    together.server,
+    meter.running ? runningId : null,
+    together.owner,
+  );
+  const openFriends = () => {
+    if (activeProfile) friends.show(true);
+    else setSwitcherOpen(true);
+  };
   // A disconnected catalog retains access to the local mod library.
   useEffect(() => {
     if (!online && page === "generator") setPage("play");
@@ -95,7 +115,8 @@ export function App() {
   const writing = (id: string) => runningId === id || pendingMods.some((key) => key.startsWith(id + ":"));
   const targetBusy = writing(targetId);
   const worldImage =
-    page === "play" && selected ? covers.values[selected.id] || sceneFor(selected.id) : seasonWorlds[season];
+    page === "play" && selected ? covers.values[selected.id] || sceneFor(selected.id)
+      : seasonWorlds[atmosphereEnabled ? season : "summer"];
   function pendingChange(key: string, active: boolean) {
     setPendingMods((current) =>
       active ? (current.includes(key) ? current : [...current, key]) : current.filter((item) => item !== key),
@@ -104,7 +125,7 @@ export function App() {
 
   // Delete in the library asks to remove the selected pack, as in a file manager.
   useEffect(() => {
-    if (page !== "play" || !selected || targetBusy) return;
+    if (!showLibrary || !selected || targetBusy) return;
     const target = selected;
     function deleteOnKey(event: KeyboardEvent) {
       if (event.key !== "Delete" || event.defaultPrevented) return;
@@ -117,9 +138,22 @@ export function App() {
     }
     window.addEventListener("keydown", deleteOnKey);
     return () => window.removeEventListener("keydown", deleteOnKey);
-  }, [page, selected, targetBusy]);
+  }, [showLibrary, selected, targetBusy]);
+
+  useEffect(() => {
+    if (!prism || !libraryOpen || page !== "play") return;
+    function close(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented &&
+        !document.querySelector("dialog[open], [aria-modal=true], [role=menu], [aria-expanded=true]")) {
+        setLibraryOpen(false);
+      }
+    }
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [page, prism, libraryOpen]);
 
   function goTo(next: Page) {
+    setLibraryOpen(false);
     if (next !== page) notices.setNotice((current) => (current?.kind === "success" ? null : current));
     if (next === "generator") setGeneratorVisited(true);
     if (next === "catalog") {
@@ -170,6 +204,11 @@ export function App() {
           setLab({ id: instance.id, version: instance.minecraftVersion, loader: instance.loader.loaderType }),
       },
       "separator",
+      {
+        label: cards.pins.includes(instance.id) ? "Открепить" : "Закрепить",
+        icon: "pin",
+        onSelect: () => cards.pin(instance.id),
+      },
       { label: "Обложка сборки", icon: "palette", disabled: busy, onSelect: () => setCover(instance) },
       {
         label: "Экспорт .mrpack",
@@ -248,24 +287,47 @@ export function App() {
     }
   }
   return (
-    <div className="app-frame" data-page={page} style={{ "--world": `url(${worldImage})` } as CSSProperties}>
-      <SeasonalScene season={season} enabled={atmosphereEnabled} releaseWhileHidden={cjavaRunning} />
+    <div
+      className="app-frame"
+      data-page={page}
+      data-library={showLibrary || undefined}
+      data-flight={flight || undefined}
+      data-switching={switching || undefined}
+      inert={prism && switching}
+      data-resting={resting || undefined}
+      style={{ "--world": resting || prism ? "none" : `url(${worldImage})` } as CSSProperties}
+    >
+      {prism
+        ? (!resting || flight) && (
+            <PrismSky flight={flight} meter={meter} signin={signin}
+              idle={signin || (page === "play" && !libraryOpen && !switching)} />
+          )
+        : <SeasonalScene season={season} enabled={atmosphereEnabled} releaseWhileHidden />}
+      {flight && <LaunchScene meter={meter} />}
       <NavigationRail
         page={page}
         generatorEnabled={aiConfigured && curseforgeConfigured}
         online={online}
         goTo={goTo}
         openAccount={openAccount}
+        openFriends={openFriends}
+        libraryOpen={showLibrary}
+        toggleLibrary={() => {
+          setPage("play");
+          setLibraryOpen(!showLibrary);
+        }}
+        invited={!!friends.pending}
         activeProfile={activeProfile}
       />
       <div className="workspace">
         <TogetherShortcut control={together} instances={instances} />
         <WindowControls online={online} />
-        {page === "play" && (
+        {page === "play" && !resting && (
           <div className="quick-page">
-            <Library
+            {showLibrary && <Library
               online={online}
-              shownInstances={shownInstances}
+              shownInstances={sorted}
+              cards={cards}
               versions={versions}
               selected={selected}
               downloadedIds={downloadedIds}
@@ -280,7 +342,7 @@ export function App() {
               settingsBusy={settingsBusy}
               launch={launch}
               instanceMenu={instanceMenu}
-            />
+            />}
             <QuickPlay
               versions={versions}
               loaderVersions={loaderGames}
@@ -289,12 +351,12 @@ export function App() {
               loading={versionsLoading}
               error={versionsError}
               profile={activeProfile}
-              launching={launchingId === targetId}
+              meter={meter}
               vanillaMode={vanillaMode}
               onVanillaMode={(mode) => void saveVanilla(mode)}
               disabled={settingsBusy || launchingId !== null || targetBusy}
               pack={selected}
-              packs={shownInstances}
+              packs={sorted}
               packBusy={targetBusy}
               boostActive={pendingMods.includes(targetId + ":fps-boost")}
               onChoosePack={setSelectedId}
@@ -316,7 +378,6 @@ export function App() {
               onPerformance={(version, loader) => setLab({ id: selected?.id, version, loader })}
               onMods={() => selected && openMods(selected)}
               onBoost={() => selected && setBoostDialog(selected)}
-              onDelete={() => selected && setDeleting(selected)}
             />
           </div>
         )}
@@ -382,13 +443,20 @@ export function App() {
         )}
         {page === "settings" && (
           <SettingsPage
+            packs={instances}
+            selected={selected?.id}
             values={launchSettings}
             atmosphereEnabled={atmosphereEnabled}
             toggleAtmosphere={toggleAtmosphere}
           />
         )}
-        {launchingId && <LaunchProgressBar title={launchTitle} onError={(text) => notify(text, "error")} />}
+        {page !== "play" && launchingId && !meter.running && (
+          <div className="floating-launch">
+            <LaunchButton meter={meter} />
+          </div>
+        )}
         <NoticeToast {...notices} />
+        {!resting && <FriendToast connections={friends} />}
       </div>
       {boostDialog && (
         <BoostDialog
@@ -402,8 +470,9 @@ export function App() {
           }}
         />
       )}
-      {(switcherOpen || (!booting && inTauri() && !profiles.length)) && (
+      {switching && (
         <AccountSwitcher
+          online={online}
           profiles={profiles}
           activeId={activeProfile?.profileId}
           onPick={signIn}
@@ -414,7 +483,11 @@ export function App() {
       {together.dialog && (
         <Together
           control={together}
+          key={together.revision}
+          friends={openFriends}
+          invited={!!friends.pending}
           pack={together.dialog}
+          onInstalled={mergeInstance}
           profile={activeProfile}
           launching={launchingId !== null}
           play={(pack, sessionId) => {
@@ -424,6 +497,19 @@ export function App() {
           pickProfile={() => {
             together.close();
             setSwitcherOpen(true);
+          }}
+        />
+      )}
+      {friends.open && activeProfile && (
+        <Friends
+          profile={activeProfile}
+          connections={friends}
+          packs={instances}
+          room={together.server}
+          enter={together.open}
+          create={() => {
+            together.close();
+            openCreate();
           }}
         />
       )}

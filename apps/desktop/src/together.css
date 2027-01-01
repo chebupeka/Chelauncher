@@ -277,3 +277,17 @@
     flex-basis: 100%;
   }
 }
+
+.together-controls.room-rules {
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  margin-top: 10px;
+}
+.room-dot.connected[data-quality=fair] { background:#e9b766;box-shadow:0 0 0 3px #e9b76614; }
+.room-dot.connected[data-quality=poor] { background:#ff8a80;box-shadow:0 0 0 3px #ff8a8014; }
+.room-mods { display:grid;gap:12px; }
+.room-mods small { color:var(--muted); line-height:1.55; }
+.room-missing { display:flex;justify-content:space-between; }
+.room-mods ul { list-style:square; margin:0; max-height:26vh; padding:6px 24px; overflow:auto; background:#0002; }
+.room-mods li { overflow-wrap:anywhere; margin:6px 0; }
+.room-mods li::marker { color:var(--accent); }
+@media(max-width:540px){.together-controls.room-rules { grid-template-columns:1fr; }}

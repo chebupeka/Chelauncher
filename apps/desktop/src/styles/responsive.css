@@ -5,14 +5,16 @@
   .generator-mods { grid-template-columns: 1fr; }
   .generator-actions, .library-toolbar { flex-wrap: wrap; }
   .toolbar-actions { flex: 1; }
-  .library-search { flex: 1; width: auto; }
+  .library-search { flex: 1; width: auto; padding-inline: 8px; gap: 6px; }
+  .library-toolbar .import-pack { width: 40px; padding-inline: 0; }
+  .import-pack span { display: none; }
 }
 @media (max-width: 960px) {
-  .quick-controls { grid-template-columns: minmax(98px, .75fr) minmax(144px, 1.4fr) auto auto; gap: 6px; }
+  .library-toolbar .primary-button:disabled .create-subject { display: none; }
+  .quick-controls { gap: 6px; }
   .hud .tool-slot { width: 40px; }
-  .hud .play-button { min-width: 134px; padding: 0 12px; font-size: 13px; }
+  .hud .play-button { min-width: 134px; width: 100%; padding-inline: 9px; letter-spacing: 1px; }
   .quick-tools { justify-self: start; }
-  .hud .play-button { width: 100%; }
 
   .settings-grid { grid-template-columns: 1fr; }
 }
@@ -20,6 +22,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
-  .instance-card:hover .card-art, .catalog-card:hover, .switcher-account:hover { transform: none; }
   .flame-frame + .flame-frame { display: none; }
 }

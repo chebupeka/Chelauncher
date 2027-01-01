@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ErrorNote } from "./Panel";
 import { launcherApi, readError, type AiModel, type GeneratedMod, type GeneratedModpack, type Instance, type MinecraftVersion } from "./api";
@@ -132,8 +133,8 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, runn
 
   return <div className="page-scroll catalog-page generator-page">
     <div className="catalog-content">
-      {!ready ? <div className="catalog-notice" data-glass>Генератор сейчас недоступен. Попробуйте собрать набор из каталога.</div> : <>
-        <form className="generator-form" data-glass onSubmit={generate}>
+      {!ready ? <div className="catalog-notice">Генератор сейчас недоступен. Попробуйте собрать набор из каталога.</div> : <>
+        <form className="generator-form" onSubmit={generate}>
           <label htmlFor="generator-prompt">Во что хочется поиграть?</label>
           <textarea id="generator-prompt" value={prompt} maxLength={2000} rows={4} disabled={generating || installing} onChange={event => setPrompt(event.target.value)} placeholder="Мир с магией, драконами и замками" />
           <div className="generator-options curseforge-filters">
@@ -149,7 +150,7 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, runn
         </form>
         <ErrorNote message={error} />
         {pack && !generating && <section className="generator-result">
-          <div className="generator-summary" data-glass>
+          <div className="generator-summary">
             <label>Название сборки<input value={name} maxLength={60} disabled={installing} onChange={event => setName(event.target.value)} /></label>
             {pack.description && <p>{pack.description}</p>}
             <div className="card-badges"><span className="badge">Minecraft {pack.minecraftVersion}</span><span className="badge">Fabric</span>{chooseModel && <span className="badge">{modelName(pack.modelId)}</span>}</div>
@@ -157,17 +158,17 @@ export function ModpackGenerator({ configured, catalogConfigured, versions, runn
           <div className="catalog-section-title"><h2>Моды</h2><span>Выбрано {chosen.length} из {pack.mods.length}</span></div>
           <div className="generator-mods">{pack.mods.map(mod => {
             const off = excluded.includes(mod.project.projectId);
-            return <button type="button" key={mod.project.projectId} className={`generator-mod ${off ? "excluded" : ""}`} data-glass aria-pressed={!off} disabled={installing} onClick={() => toggle(mod.project.projectId)}>
+            return <button type="button" key={mod.project.projectId} className={`generator-mod ${off ? "excluded" : ""}`} aria-pressed={!off} disabled={installing} onClick={() => toggle(mod.project.projectId)}>
               <span className="generator-mod-icon">{mod.project.iconUrl ? <img src={mod.project.iconUrl} alt="" loading="lazy" /> : <img className="cover-placeholder" src={packageIcon} alt="" />}</span>
               <span className="generator-mod-text"><strong>{mod.project.name}</strong><small>{mod.reason || mod.project.summary}</small></span>
-              <span className="generator-check" aria-hidden="true">{off ? "" : "✓"}</span>
+              <span className="generator-check" aria-hidden="true">{!off && <Icon name="check" size={14} />}</span>
             </button>;
           })}</div>
-          {pack.unresolved.length > 0 && <details className="installed-mods" data-glass><summary>Не удалось подобрать · {pack.unresolved.length}</summary><ul>{pack.unresolved.map(item => <li key={item.name}><span>{item.name}</span><small>{item.problem}</small></li>)}</ul></details>}
+          {pack.unresolved.length > 0 && <details className="installed-mods"><summary>Не удалось подобрать · {pack.unresolved.length}</summary><ul>{pack.unresolved.map(item => <li key={item.name}><span>{item.name}</span><small>{item.problem}</small></li>)}</ul></details>}
           {progress && <InstallProgress progress={progress} />}
           <div className="generator-actions"><button className="primary-button" disabled={installing || !chosen.length || !name.trim()} onClick={() => void install()}>{installing ? "Установка…" : `Создать сборку · ${chosen.length}`}</button></div>
         </section>}
-        {outcome && <div className="catalog-notice generator-outcome" data-glass role="status"><div><strong>Сборка «{outcome.instance.displayName}» готова</strong><span>Установлено модов: {outcome.installed}{outcome.failed.length ? `, не удалось: ${outcome.failed.length}` : ""}.</span>{outcome.failed.length > 0 && <ul className="generator-failed">{outcome.failed.map(item => <li key={item.mod.project.projectId}>{item.mod.project.name}: {item.message}</li>)}</ul>}{progress && <InstallProgress progress={progress} />}</div><div className="generator-outcome-actions">{outcome.failed.length > 0 && <button className="secondary-button" disabled={installing || retryBlocked} onClick={() => void retryFailed()}>{installing ? "Повторяем…" : `Повторить · ${outcome.failed.length}`}</button>}<button className="primary-button" disabled={installing || !created} onClick={() => onOpen(outcome.instance.id)}>К сборке</button></div></div>}
+        {outcome && <div className="catalog-notice generator-outcome" role="status"><div><strong>Сборка «{outcome.instance.displayName}» готова</strong><span>Установлено модов: {outcome.installed}{outcome.failed.length ? `, не удалось: ${outcome.failed.length}` : ""}.</span>{outcome.failed.length > 0 && <ul className="generator-failed">{outcome.failed.map(item => <li key={item.mod.project.projectId}>{item.mod.project.name}: {item.message}</li>)}</ul>}{progress && <InstallProgress progress={progress} />}</div><div className="generator-outcome-actions">{outcome.failed.length > 0 && <button className="secondary-button" disabled={installing || retryBlocked} onClick={() => void retryFailed()}>{installing ? "Повторяем…" : `Повторить · ${outcome.failed.length}`}</button>}<button className="primary-button" disabled={installing || !created} onClick={() => onOpen(outcome.instance.id)}>К сборке</button></div></div>}
       </>}
     </div>
   </div>;

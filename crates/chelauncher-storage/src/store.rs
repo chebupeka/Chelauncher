@@ -40,6 +40,27 @@ impl SqliteStore {
         })
     }
 
+    /// Called only on an isolated, byte-verified library copy before switching
+    /// the live pointer. Never create or silently migrate a malformed file.
+    pub fn check_transfer(path: &Path) -> Result<()> {
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(db_error)?;
+        let check: String = connection
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
+            .map_err(db_error)?;
+        let tables: i32 = connection.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('profiles', 'instances', 'settings', 'schema_migrations')",
+            [], |r| r.get(0)
+        ).map_err(db_error)?;
+        if check != "ok" || tables != 4 {
+            return Err(DomainError::Conflict(
+                "Не удалось проверить базу профилей и сборок.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn connection(path: &Path) -> Result<Connection> {
         let connection = Connection::open(path).map_err(db_error)?;
         connection
@@ -347,7 +368,13 @@ impl SettingsRepository for SqliteStore {
                 .optional()
                 .map_err(db_error)?;
             match json {
-                Some(value) => serde_json::from_str(&value).map_err(json_error),
+                Some(value) => {
+                    let mut settings: GlobalSettings =
+                        serde_json::from_str(&value).map_err(json_error)?;
+                    // A database copied between drives may still contain the old absolute directory.
+                    settings.instances_directory = instances_directory;
+                    Ok(settings)
+                }
                 None => Ok(GlobalSettings {
                     instances_directory,
                     memory_mib: 4096,

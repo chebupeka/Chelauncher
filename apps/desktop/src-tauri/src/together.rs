@@ -1,9 +1,12 @@
 //! One host or guest session. Offline rooms have their own world and a
 //! loopback-only Java process. The Microsoft mode keeps its original server.
 mod backup;
+pub(super) mod friends;
 mod managed;
 pub(super) mod rooms;
+mod rules;
 pub(super) mod runtime;
+pub(super) mod sync;
 
 use super::{
     AppState, CommandError,
@@ -67,6 +70,7 @@ pub struct Status {
     nickname: Option<String>,
     profile_id: Option<Uuid>,
     participants: Vec<Participant>,
+    visits: Vec<chelauncher_together::Visit>,
     address: String,
     phase: String,
     log: VecDeque<String>,
@@ -118,10 +122,14 @@ impl Session {
     }
     fn finish(&self, result: DomainResult<()>) {
         let mut current = self.lock();
-        current.service = None;
+        if let Some(service) = current.service.take() {
+            current.status.visits = service.visits();
+        }
         current.share_request = None;
         current.monitor = None;
-        current.status.internet = None;
+        if current.status.role == Role::Host {
+            current.status.internet = None;
+        }
         current.status.active = false;
         current.status.stopping = false;
         current.status.ready = false;
@@ -268,6 +276,7 @@ pub async fn together_folder(
     instance_id: Uuid,
     mode: Mode,
 ) -> Result<(), CommandError> {
+    let _library = state.operations.access()?;
     let pack = state.instances.get(instance_id).await?;
     let dir = runtime::directory(&state, &pack, mode)?;
     managed::ensure_dir(&dir)?;
@@ -284,6 +293,7 @@ pub fn together_status(state: State<'_, AppState>) -> Status {
     let mut status = s.status.clone();
     if let Some(portal) = s.service.as_ref() {
         status.participants = portal.participants();
+        status.visits = portal.visits();
         if status.internet == Some(Internet::Online) && !portal.relay_online() {
             status.internet = Some(Internet::Reconnecting);
         }
@@ -317,6 +327,8 @@ pub struct Options {
     internet: bool,
     port: u16,
     players: u8,
+    #[serde(default)]
+    rules: rules::Rules,
     memory_mib: u32,
     accept_eula: bool,
 }
@@ -325,6 +337,7 @@ pub async fn start_together(
     state: State<'_, AppState>,
     options: Options,
 ) -> Result<(), CommandError> {
+    let _library = state.operations.access()?;
     if !options.accept_eula {
         return Err(conflict("Ознакомьтесь с EULA Minecraft и подтвердите согласие.").into());
     }
@@ -338,6 +351,7 @@ pub async fn start_together(
     if options.address != Ipv4Addr::LOCALHOST && !addresses().contains(&options.address) {
         return Err(conflict("Сменился адрес сети. Обновите список.").into());
     }
+    options.rules.validate()?;
     managed::validate(options.address, options.port, options.players)?;
     let owner = if options.mode == Mode::Offline {
         let id = options
@@ -422,10 +436,10 @@ async fn run(
     if cancel.is_cancelled() {
         return Ok(());
     }
-    let host = if let Some(owner) = owner {
+    let host = if let Some(owner) = owner.as_deref() {
         Some(
             Host::prepare(
-                &owner,
+                owner,
                 &rooms::game_label(&pack),
                 options.address,
                 options.port,
@@ -439,16 +453,33 @@ async fn run(
     let (bind, port) = host.as_ref().map_or((options.address, options.port), |h| {
         (Ipv4Addr::LOCALHOST, h.game_port())
     });
-    let props = managed::properties(options.mode, bind, port, options.players)?;
+    let mut props = managed::properties(options.mode, bind, port, options.players)?;
+    props.push_str(&options.rules.properties()?);
+    state.together.phase("Сохраняем мир…");
+    let worlds = crate::worlds::Worlds::from_room(
+        &state.paths.root,
+        &dir,
+        pack.id,
+        options.mode == Mode::Offline,
+    );
+    crate::worlds::automatic(state, worlds.clone(), cancel.clone()).await?;
     state.together.phase("Проверяем моды…");
     let location = dir.clone();
     let token = cancel.clone();
-    tokio::task::spawn_blocking(move || {
+    let client_pack = pack.clone();
+    let inventory = tokio::task::spawn_blocking(move || {
         managed::sync_mods(&source, &location, &info.plan, &token)?;
-        managed::configure(&location, &props, options.accept_eula)
+        managed::configure(&location, &props, options.accept_eula)?;
+        owner
+            .as_deref()
+            .map(|name| sync::publish(&location, &source, &client_pack, name))
+            .transpose()
     })
     .await
     .map_err(conflict)??;
+    if let (Some(host), Some(data)) = (&host, inventory) {
+        host.set_manifest(data)?;
+    }
     drop(guard);
     if cancel.is_cancelled() {
         return Ok(());
@@ -473,7 +504,8 @@ async fn run(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(io)?;
-    supervise(child, state.together.clone(), &cancel).await
+    supervise(child, state.together.clone(), &cancel).await?;
+    crate::worlds::automatic(state, worlds, CancellationToken::new()).await
 }
 
 async fn supervise(

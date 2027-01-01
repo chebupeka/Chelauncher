@@ -37,6 +37,8 @@ impl Fixture {
             owner: "Owner".into(),
             players: 4,
             version: GAME.into(),
+            manifest: std::sync::OnceLock::new(),
+            presence: presence::Presence::default(),
             port,
             backend: local_port(&backend).unwrap(),
         });
@@ -105,7 +107,19 @@ async fn roundtrip(address: SocketAddrV4, backend: &TcpListener, name: &str) -> 
 async fn encrypted_guest_reconnect_and_immediate_revocation() {
     timeout(Duration::from_secs(45), async {
         let f = Fixture::new().await;
+        f.portal.room.manifest.set(b"inventory".to_vec()).unwrap();
         let code = f.portal.invite("Friend").unwrap();
+        let check = || {
+            let ticket = f.ticket(&code, "Friend");
+            let peer = Peer {
+                endpoint: ticket.endpoint,
+                source: Ipv4Addr::LOCALHOST,
+                pin: ticket.pin,
+            };
+            transport::inspect_lan(peer, ticket.key, "Friend", GAME)
+        };
+        assert_eq!(check().await.unwrap(), b"inventory");
+        assert!(!f.portal.participants()[0].connected);
         assert!(f.portal.invite("OWNER").is_err());
         let mut wrong_pin = f.ticket(&code, "Friend");
         wrong_pin.pin[3] ^= 1;
@@ -125,7 +139,17 @@ async fn encrypted_guest_reconnect_and_immediate_revocation() {
         assert!(!f.portal.participants()[0].connected);
         let guest = f.enter(&code, "Friend").await.unwrap();
         let address = guest.address();
+        let meter = guest.monitor().unwrap();
         let task = tokio::spawn(guest.run(CancellationToken::new()));
+        assert!(check().await.is_err());
+        timeout(Duration::from_secs(8), async {
+            while meter.link().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(meter.link().unwrap().rtt_ms > 0);
         assert!(f.portal.participants()[0].connected);
         assert!(f.enter(&code, "Friend").await.is_err());
         let mut rejected = TcpStream::connect(address).await.unwrap();
@@ -144,6 +168,7 @@ async fn encrypted_guest_reconnect_and_immediate_revocation() {
         let (mut backend, _) = f.backend.accept().await.unwrap();
         let mut buffer = vec![0; login("Friend").len()];
         backend.read_exact(&mut buffer).await.unwrap();
+        assert!(f.portal.visits().is_empty());
         assert!(f.portal.revoke("Friend"));
         closed(&mut playing).await;
         closed(&mut backend).await;
@@ -277,6 +302,8 @@ async fn host_keeps_playing_while_lan_is_closed_and_reopened() {
             let address = guest.address();
             let task = tokio::spawn(guest.run(CancellationToken::new()));
             roundtrip(address, &backend, "Friend").await;
+            assert_eq!(service.visits().len(), 1);
+            assert_eq!(service.visits()[0].nickname, "Friend");
             old = service.invite("Later").unwrap();
             service.make_private();
             assert!(service.participants().is_empty());
@@ -382,6 +409,14 @@ async fn quic_direct_authentication_game_and_revocation() {
         .encode();
         let ticket = || InternetTicket::decode(&code, "Friend").unwrap();
         assert!(InternetTicket::decode(&code, "friend").is_err());
+        service.room.manifest.set(b"test-data".to_vec()).unwrap();
+        let destination =
+            iroh::EndpointAddr::new(endpoint.id()).with_ip_addr(endpoint.bound_sockets()[0]);
+        let inventory = internet::inspect_at(local_quic(false), destination, ticket(), GAME)
+            .await
+            .unwrap();
+        assert_eq!(inventory, b"test-data");
+        assert!(!service.participants()[0].connected);
         assert!(
             Guest::join(&code, "Friend", GAME)
                 .await
